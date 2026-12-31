@@ -179,6 +179,18 @@ test('two Claude users connect and hand off a task end to end', async () => {
   assert.match(ctx, /arrived automatically/)
   assert.doesNotMatch(ctx, /your user approved/)
 
+  // `knock wait` (run by an idle agent in the background) returns as soon as the next reply arrives.
+  assert.match((await alice.run(['wait', '1'])).err, /inside a Claude session/)
+  const waiting = alice.run(['wait', '1'], { CLAUDE_CODE_SESSION_ID: 'sess-alice' })
+  await sleep(1500)
+  const more = await bob.mcpCall('sess-bob', [['knock_reply', { thread: tid, body: 'PR is up: #42.' }]])
+  assert.ok(!more.find((m) => m.id === 1)?.result?.isError, JSON.stringify(more))
+  const woke = await waiting
+  assert.equal(woke.code, 0, woke.err)
+  assert.match(woke.out, /PR is up: #42/)
+  assert.match(woke.out, /arrived automatically/)
+  assert.match(woke.out, /run `knock wait` in the background again/)
+
   // Turning automatic delivery on needs approval too.
   alice.allow(false)
   assert.equal((await alice.run(['settings', 'autoDeliverReplies', 'off'])).code, 0)

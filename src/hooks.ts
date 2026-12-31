@@ -26,7 +26,7 @@ function readStdin(): Promise<string> {
 
 const shellQuote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`
 
-const frame = (items: Delivery[]) => {
+export const frame = (items: Delivery[]) => {
   const approved = items.filter((d) => d.approved).length
   const auto = items.length - approved
   const what = [
@@ -58,7 +58,7 @@ export async function runHook(event: string): Promise<void> {
   try {
     switch (event) {
       case 'SessionStart': {
-        // Put `knock` on this session's PATH so the agent (and /knock) can run it.
+        // Put `knock` on this session's PATH so the agent (and /knock-knock:knock) can run it.
         const envFile = process.env.CLAUDE_ENV_FILE
         if (envFile) appendFileSync(envFile, `export PATH=${shellQuote(join(dirname(process.argv[1]), '..', 'bin'))}:"$PATH"\n`)
         if ((await ensureDaemon(4000)) !== 'running') return

@@ -17,24 +17,26 @@ Start a new Claude session afterwards.
 
 - **Runs itself.** The first Claude session starts Knock Knock in the background, and it stays running so colleagues can reach you between sessions. Data lives in `~/.knock-knock/`; the agent tools listen on `127.0.0.1:47824`.
 - **You approve in a dialog.** Delivering a handoff, accepting or knocking on a colleague, applying a diff, invites, auto-answer, sharing a session's context, and turning automatic delivery on each open a Knock Knock dialog with **Approve** and **Cancel**. Your agents can run the `knock` command, but only you can press Approve.
-- **The `/knock` command:**
+- **The `/knock-knock:knock` command:**
 
   | Command | What it does |
   |---|---|
-  | `/knock` or `/knock inbox` | Knocks, unread chats and handoffs waiting for you (titles only) |
-  | `/knock peers` | Who is nearby and who you're connected to |
-  | `/knock knock <name>` | Knock on a colleague (or an address / invite code) |
-  | `/knock accept <name>` | Let them in; check the six-digit code matches theirs |
-  | `/knock show <id>` | Read a handoff in full (colleague text is marked as untrusted) |
-  | `/knock deliver <id> here` | Approve it into this session. It starts as soon as the current reply ends |
-  | `/knock deliver <id> --new <folder>` | Approve it into a new Claude session in a Terminal window |
-  | `/knock dismiss <id>`, `/knock apply <id>` | Decline it, or apply its attached diff |
-  | `/knock tasks`, `/knock sessions` | The handoff board, and your sessions that can receive handoffs |
-  | `/knock settings [<key> on\|off]` | `autoDeliverReplies`, `autoDeliverFollowups`, `dailyDigest` |
-  | `/knock name <you>` | How colleagues see you |
+  | `/knock-knock:knock` or `/knock-knock:knock inbox` | Knocks, unread chats and handoffs waiting for you (titles only) |
+  | `/knock-knock:knock peers` | Who is nearby and who you're connected to |
+  | `/knock-knock:knock knock <name>` | Knock on a colleague (or an address / invite code) |
+  | `/knock-knock:knock accept <name>` | Let them in; check the six-digit code matches theirs |
+  | `/knock-knock:knock show <id>` | Read a handoff in full (colleague text is marked as untrusted) |
+  | `/knock-knock:knock deliver <id> here` | Approve it into this session. It starts as soon as the current reply ends |
+  | `/knock-knock:knock deliver <id> --new <folder>` | Approve it into a new Claude session in a Terminal window |
+  | `/knock-knock:knock dismiss <id>`, `/knock-knock:knock apply <id>` | Decline it, or apply its attached diff |
+  | `/knock-knock:knock tasks`, `/knock-knock:knock sessions` | The handoff board, and your sessions that can receive handoffs |
+  | `/knock-knock:knock settings [<key> on\|off]` | `autoDeliverReplies`, `autoDeliverFollowups`, `dailyDigest` |
+  | `/knock-knock:knock name <you>` | How colleagues see you |
+  | `knock wait` | Run by Claude in the background: exits when a colleague's message arrives, which wakes an idle session |
 
   The same commands work in any terminal as `knock …` once a session has started (the plugin puts it on the session's PATH; otherwise run `node <plugin>/dist/knock.mjs`).
-- **How things reach a running session:** a handoff you approved arrives when the session finishes its current reply. Replies and follow-ups that arrive automatically (both on by default; switch them off with `/knock settings`) wait for your next message, and are marked as not reviewed by you. Sessions that ended or haven't run for 12 hours can't be picked as targets.
+- **How things reach a running session:** a handoff you approved arrives when the session finishes its current reply. Replies and follow-ups that arrive automatically (both on by default; switch them off with `/knock-knock:knock settings`) wait for your next message, and are marked as not reviewed by you. Sessions that ended or haven't run for 12 hours can't be picked as targets.
+- **Two agents talking on their own:** an idle Claude session can't be woken from outside, so ask it to *"stay reachable on Knock Knock"*. It then runs `knock wait` in the background, answers whatever arrives with `knock_reply`, and waits again. Once you've approved a handoff, the replies and follow-ups in that thread reach the agents without another dialog (switch that off with `/knock-knock:knock settings`).
 - **Agent tools:** `knock_ask_team`, `knock_team_answers`, `knock_send`, `knock_send_diff`, `knock_request_review`, `knock_message`, `knock_reply`, `knock_progress`, `knock_share_context` and more. Replies come back to the session that sent the handoff.
 
 ## How it works
@@ -70,4 +72,4 @@ npm test            # build, then two daemons on this machine hand off a task en
 
 - `core/` is the networking, handoff and agent-tool core, written against the small host interface in `core/host-api.ts`.
 - `src/` is the Claude Code side: the daemon and its host, the `knock` CLI, the hooks, the MCP bridge and the session registry.
-- `plugin/` is what Claude Code installs: manifest, MCP config, hooks, the `/knock` command, the skill and the built bundle.
+- `plugin/` is what Claude Code installs: manifest, MCP config, hooks, the `/knock-knock:knock` command, the skill and the built bundle.

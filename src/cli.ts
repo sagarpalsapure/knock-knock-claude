@@ -4,6 +4,7 @@ import { execFile } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { ensureDaemon, NotRunning, probeMcp, readControl, rpc, VERSION } from './client'
+import type { Delivery } from './claude-agents'
 import { knockHome } from './host'
 
 type Peer = { id: string; name: string; host: string; ip: string; port: number; online: boolean; outdated?: boolean; via?: string }
@@ -98,6 +99,8 @@ const HELP = `knock ${VERSION}: hand work to your colleagues' Claude agents.
   knock close <handoff>
   knock tasks                        handoff board: to do / in progress / done
   knock sessions                     your Claude sessions Knock Knock can deliver to
+  knock wait [minutes]               (inside a Claude session, run in the background) exits when
+                                     something arrives for this session, so Claude wakes up
   knock chat <name> [text]           read the chat, or send a message
   knock settings [<key> on|off]      autoDeliverReplies, autoDeliverFollowups, dailyDigest
   knock name <your name>             how colleagues see you
@@ -248,6 +251,24 @@ async function main(argv: string[]) {
         for (const t of rows) out(`  ${t.id}  ${t.direction === 'in' ? `from ${t.peerName}` : `→ ${t.peerName}`}  ${t.title}`)
       }
       return
+    }
+    case 'wait': {
+      // Run by an agent as a background command: Claude Code wakes the session when it exits,
+      // so an idle session can answer a colleague without its person typing anything.
+      if (!here) throw new Error('Run `knock wait` inside a Claude session (it needs CLAUDE_CODE_SESSION_ID).')
+      const minutes = Math.min(Math.max(Number(rest[0]) || 30, 1), 240)
+      await rpc('session.touch', { sessionId: here, cwd: process.cwd(), state: 'idle' })
+      const until = Date.now() + minutes * 60_000
+      const { frame } = await import('./hooks')
+      while (Date.now() < until) {
+        const items = await rpc<Delivery[]>('session.pull', { sessionId: here })
+        if (items.length) {
+          await rpc('session.touch', { sessionId: here, cwd: process.cwd(), state: 'working' }).catch(() => {})
+          return out(`${frame(items)}\n\nWhen you have dealt with this, run \`knock wait\` in the background again to stay reachable.`)
+        }
+        await new Promise((r) => setTimeout(r, 2000))
+      }
+      return out(`Nothing arrived from colleagues in ${minutes} min. Run \`knock wait\` in the background again to keep listening.`)
     }
     case 'sessions': {
       const list = await rpc<{ sessionId: string; title: string; state: string; cwd: string; updatedAt: number; waiting: number }[]>('session.list')
