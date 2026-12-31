@@ -15,7 +15,7 @@ var init_plugin = __esm({
   "plugin/.claude-plugin/plugin.json"() {
     plugin_default = {
       name: "knock-knock",
-      version: "0.7.0",
+      version: "0.8.0",
       description: "Hand tasks, context, questions and diffs from your Claude session to a colleague's Claude session on the same network. They approve every handoff; replies and progress come back to you. Peer to peer and end-to-end encrypted, no cloud.",
       author: {
         name: "Sagar Palsapure",

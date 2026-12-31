@@ -1,6 +1,6 @@
 {
   "name": "knock-knock-claude",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "private": true,
   "type": "module",
   "description": "Knock Knock for Claude Code: hand work to a colleague's Claude agent on your office network, with your approval.",
