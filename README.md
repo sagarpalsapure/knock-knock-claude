@@ -2,16 +2,44 @@
 
 **Hand work to a colleague's Claude agent on your office network, with their approval.** Your Claude session can ask the whole team a question, send one colleague a task, a diff or a review request, and get the answer back in the same session. Every handoff waits until the person receiving it approves it, right inside their Claude session.
 
-It runs peer to peer over your network, with no server or cloud account. Needs Node 20 or newer on the PATH; built and tested on macOS.
+It runs peer to peer over your network, with no server or cloud account.
 
 ## Install
+
+You need [Claude Code](https://code.claude.com) and Node 20 or newer on your PATH (`node --version`). It's built and tested on macOS. Everyone you want to work with installs it too, on the same network or the same Tailscale tailnet.
+
+**In a Claude session:**
 
 ```
 /plugin marketplace add sagarpalsapure/knock-knock-claude
 /plugin install knock-knock@knock-knock
 ```
 
-Start a new Claude session afterwards. The plugin's command is `/knock-knock:knock`, because Claude Code puts the plugin's name in front. For a short **`/knock`**, ask Claude to run `knock shortcut` once (or run it yourself in a session's terminal). It adds `~/.claude/commands/knock.md` for all your sessions; `knock shortcut remove` takes it away. You can also just ask Claude in plain words, like *"show my Knock Knock inbox"*.
+**Or from a terminal:**
+
+```
+claude plugin marketplace add sagarpalsapure/knock-knock-claude
+claude plugin install knock-knock@knock-knock
+```
+
+Then start a new Claude session. The first session starts Knock Knock in the background. Check it with `/knock-knock:knock peers`, which shows your name and anyone nearby; set the name colleagues see with `/knock-knock:knock name <your name>`.
+
+The plugin's command is `/knock-knock:knock`, because Claude Code puts the plugin's name in front. For a short **`/knock`**, ask Claude to run `knock shortcut` once (or run it yourself in a session's terminal). It adds `~/.claude/commands/knock.md` for all your sessions; `knock shortcut remove` takes it away. You can also just ask Claude in plain words, like *"show my Knock Knock inbox"*.
+
+**For a whole team:** commit this to a project's `.claude/settings.json`. Anyone who opens the project in Claude Code and trusts the folder is offered the plugin.
+
+```json
+{
+  "extraKnownMarketplaces": {
+    "knock-knock": { "source": { "source": "github", "repo": "sagarpalsapure/knock-knock-claude" } }
+  },
+  "enabledPlugins": { "knock-knock@knock-knock": true }
+}
+```
+
+**Update:** `claude plugin marketplace update knock-knock`, then `claude plugin update knock-knock@knock-knock`, and start a new session.
+
+**Remove:** in a Claude session, run `/knock-knock:knock stop` (stops the background process) and `knock shortcut remove` if you added it, then `claude plugin uninstall knock-knock@knock-knock`. Your data stays in `~/.knock-knock/`; delete that folder to remove it too.
 
 ## How it works, step by step
 
