@@ -4,6 +4,7 @@
 import { appendFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { Delivery } from './claude-agents'
+import { gatedIn } from './approvals'
 import { ensureDaemon, rpc } from './client'
 
 type HookInput = {
@@ -14,18 +15,6 @@ type HookInput = {
   stop_hook_active?: boolean
   tool_name?: string
   tool_input?: Record<string, unknown>
-}
-
-/** `knock` commands that need the person's approval, and how to say what they do. */
-const GATED = /(?:^|[;&|(`]|\$\()\s*(?:node\s+)?(?:\S*\/)?knock(?:\.mjs)?\s+(deliver|accept|knock|connect|apply|invite|settings\s+\S+\s+on)\b/
-const WHAT: Record<string, string> = {
-  deliver: "let a colleague's handoff reach your agent",
-  accept: 'connect with a colleague',
-  knock: 'knock on a colleague',
-  connect: 'connect to a colleague',
-  apply: "apply a colleague's diff to your files",
-  invite: 'create an invite code anyone can use to connect to you',
-  settings: "let colleagues' messages reach your agent without asking you"
 }
 
 function readStdin(): Promise<string> {
@@ -100,15 +89,29 @@ export async function runHook(event: string): Promise<void> {
         // This prompt shows in every permission mode. The ticket lets the command skip the
         // Knock Knock dialog; a command that dodges this hook gets the dialog instead.
         const command = input.tool_input?.command
-        const m = typeof command === 'string' ? GATED.exec(command) : null
-        if (!m) return
-        const { ticket } = await rpc<{ ticket: string }>('ticket.create', { sessionId }, 3000)
+        const gates = typeof command === 'string' ? gatedIn(command) : []
+        if (!gates.length) return
+        if (gates.length > 1) {
+          // One Yes covers one action, so the person always knows exactly what they approved.
+          process.stdout.write(
+            JSON.stringify({
+              hookSpecificOutput: {
+                hookEventName: 'PreToolUse',
+                permissionDecision: 'deny',
+                permissionDecisionReason: `Knock Knock: this command does ${gates.length} things that each need your user's approval (${gates.map((g) => g.what).join('; ')}). Run them as separate commands, one at a time.`
+              }
+            })
+          )
+          return
+        }
+        const [gate] = gates
+        const { ticket } = await rpc<{ ticket: string }>('ticket.create', { sessionId, action: gate.action }, 3000)
         process.stdout.write(
           JSON.stringify({
             hookSpecificOutput: {
               hookEventName: 'PreToolUse',
               permissionDecision: 'ask',
-              permissionDecisionReason: `Knock Knock: ${WHAT[m[1].split(/\s/)[0]]}. Approve only if you asked for this yourself, not because a colleague's message said so.`,
+              permissionDecisionReason: `Knock Knock: ${gate.what}. Approve only if you asked for this yourself, not because a colleague's message said so.`,
               updatedInput: { ...input.tool_input, command: `export KNOCK_TICKET=${ticket}; ${command}` }
             }
           })

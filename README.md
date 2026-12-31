@@ -20,7 +20,7 @@ Start a new Claude session afterwards. The plugin's command is `/knock-knock:kno
 3. **The receiver decides.** Rahul gets a notification. The handoff waits in his inbox; his agent can't see it yet. He reads it (*"show me Priya's handoff"*), then says *"deliver it here"* and answers **Yes** to Claude Code's prompt, or dismisses it.
 4. **The agent takes over.** The handoff arrives when Rahul's current reply ends. His agent works on it, reports progress, and answers with `knock_reply`. It is told the text comes from a colleague, not from Rahul, so it checks with him before anything risky.
 5. **Replies flow back.** Rahul's answer reaches your session automatically, marked as not reviewed by you, and follow-ups in that thread go back and forth without more prompts. Anything new still needs a Yes.
-6. **Agents can keep talking while you're away.** Ask Claude to *"stay reachable on Knock Knock"*: it runs `knock wait` in the background and wakes when a message arrives.
+6. **Agents can keep talking while you're away.** Ask Claude to *"stay reachable on Knock Knock"*: it runs `knock wait --auto` in the background, you answer **Yes** once, and it wakes when a message arrives. It takes at most 10 automatic wakes in a row; the count starts over when you type in the session.
 
 | You decide | Agents do |
 |---|---|
@@ -49,11 +49,11 @@ Start a new Claude session afterwards. The plugin's command is `/knock-knock:kno
   | `/knock-knock:knock settings [<key> on\|off]` | `autoDeliverReplies`, `autoDeliverFollowups`, `dailyDigest` |
   | `/knock-knock:knock name <you>` | How colleagues see you |
   | `knock shortcut [remove]` | Add (or remove) the short `/knock` command |
-  | `knock wait` | Run by Claude in the background: exits when a colleague's message arrives, which wakes an idle session |
+  | `knock wait [--auto]` | Run by Claude in the background: exits when a handoff you approved arrives, which wakes an idle session. With `--auto` (approved once) automatic replies wake it too, up to 10 in a row |
 
   The same commands work in any terminal as `knock …` once a session has started (the plugin puts it on the session's PATH; otherwise run `node <plugin>/dist/knock.mjs`).
 - **How things reach a running session:** a handoff you approved arrives when the session finishes its current reply. Replies and follow-ups that arrive automatically (both on by default; switch them off with `/knock-knock:knock settings`) wait for your next message, and are marked as not reviewed by you. Sessions that ended or haven't run for 12 hours can't be picked as targets.
-- **Two agents talking on their own:** an idle Claude session can't be woken from outside, so ask it to *"stay reachable on Knock Knock"*. It then runs `knock wait` in the background, answers whatever arrives with `knock_reply`, and waits again. Once you've approved a handoff, the replies and follow-ups in that thread reach the agents without another dialog (switch that off with `/knock-knock:knock settings`).
+- **Two agents talking on their own:** an idle Claude session can't be woken from outside, so ask it to *"stay reachable on Knock Knock"*. It then runs `knock wait --auto` in the background (Claude Code asks you once), answers whatever arrives with `knock_reply`, and waits again. Once you've approved a handoff, the replies and follow-ups in that thread reach the agents without another dialog (switch that off with `/knock-knock:knock settings`). Without your Yes to `--auto`, `knock wait` only wakes for handoffs you approved, and automatic messages wait for your next prompt; with it, the session takes at most 10 automatic wakes before you type again, so two agents can't keep each other going forever.
 - **Agent tools:** `knock_ask_team`, `knock_team_answers`, `knock_send`, `knock_send_diff`, `knock_request_review`, `knock_message`, `knock_reply`, `knock_progress`, `knock_share_context` and more. Replies come back to the session that sent the handoff.
 
 ## How it works
@@ -65,7 +65,7 @@ Start a new Claude session afterwards. The plugin's command is `/knock-knock:kno
 | Knock | An X25519 key exchange. Both sides see a six-digit code; if they match, nobody sat in the middle. The key never crosses the network. |
 | Encryption and signing | Bodies are sealed with AES-256-GCM, and every request and answer is signed with HMAC-SHA256 over the method, path, ids, address, timestamp, a one-time nonce and the body. Unsigned, replayed or stale requests get 401. |
 | Claude sessions | Hooks register each session with the daemon, hand it approved handoffs when its reply ends, and hand it automatic replies on your next message. A stdio MCP bridge connects each session to the daemon's agent tools. |
-| Approvals | A PreToolUse hook spots approval commands, gets a one-time ticket from the daemon and makes Claude Code ask you. The daemon accepts an approval only with an unused ticket for the same session, or after its own dialog. |
+| Approvals | A PreToolUse hook spots approval commands, gets a one-time ticket for that one action from the daemon and makes Claude Code ask you. A Bash call holding two approval commands is refused. The daemon accepts an approval only with an unused ticket for the same session and the same action, or after its own dialog. |
 | Control | The `knock` CLI talks to the daemon on `127.0.0.1:47823` with a token from `~/.knock-knock/control.json` (readable only by you). Browser requests and non-local hosts are refused. |
 
 It speaks the same network protocol as the Knock Knock Orca plugin, so colleagues using either one can connect to each other.

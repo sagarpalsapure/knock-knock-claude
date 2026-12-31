@@ -105,8 +105,9 @@ const HELP = `knock ${VERSION}: hand work to your colleagues' Claude agents.
   knock close <handoff>
   knock tasks                        handoff board: to do / in progress / done
   knock sessions                     your Claude sessions Knock Knock can deliver to
-  knock wait [minutes]               (inside a Claude session, run in the background) exits when
-                                     something arrives for this session, so Claude wakes up
+  knock wait [minutes] [--auto]      (inside a Claude session, run in the background) exits when
+                                     something arrives for this session, so Claude wakes up.
+                                     --auto (you approve it once per session) lets automatic replies wake it too
   knock chat <name> [text]           read the chat, or send a message
   knock settings [<key> on|off]      autoDeliverReplies, autoDeliverFollowups, dailyDigest
   knock name <your name>             how colleagues see you
@@ -262,18 +263,45 @@ async function main(argv: string[]) {
     case 'wait': {
       // Run by an agent as a background command: Claude Code wakes the session when it exits,
       // so an idle session can answer a colleague without its person typing anything.
+      // Handoffs the person approved always wake it. Automatic replies and follow-ups only do
+      // after the person allowed it (`knock wait --auto`, which asks them), and only a few times
+      // in a row without them typing; until then those wait for the person's next prompt.
       if (!here) throw new Error('Run `knock wait` inside a Claude session (it needs CLAUDE_CODE_SESSION_ID).')
-      const minutes = Math.min(Math.max(Number(rest[0]) || 30, 1), 240)
+      const auto = rest.includes('--auto')
+      const minutes = Math.min(Math.max(Number(rest.find((a) => a !== '--auto')) || 30, 1), 240)
+      if (auto) {
+        askHint()
+        await rpc('session.stayReachable', { ...approval(), sessionId: here }, 150000)
+      }
       await rpc('session.touch', { sessionId: here, cwd: process.cwd(), state: 'idle' })
       const until = Date.now() + minutes * 60_000
       const { frame } = await import('./hooks')
+      let failures = 0
       while (Date.now() < until) {
-        const items = await rpc<Delivery[]>('session.pull', { sessionId: here })
-        if (items.length) {
-          await rpc('session.touch', { sessionId: here, cwd: process.cwd(), state: 'working' }).catch(() => {})
-          return out(`${frame(items)}\n\nWhen you have dealt with this, run \`knock wait\` in the background again to stay reachable.`)
+        let r: { items: Delivery[]; ended: boolean; wakesLeft: number | null }
+        try {
+          r = await rpc('session.wait', { sessionId: here })
+          failures = 0
+        } catch (e) {
+          // A daemon restart or a slow moment: keep waiting rather than wake the agent on an error.
+          if (++failures >= 15) throw e
+          await new Promise((res) => setTimeout(res, 2000))
+          continue
         }
-        await new Promise((r) => setTimeout(r, 2000))
+        if (r.items.length) {
+          await rpc('session.touch', { sessionId: here, cwd: process.cwd(), state: 'working' }).catch(() => {})
+          const automatic = r.items.some((d) => !d.approved)
+          const last = automatic && r.wakesLeft === 0
+          return out(
+            `${frame(r.items)}\n\n${
+              last
+                ? 'That was the last automatic wake until your user types in this session. Run `knock wait` in the background again if you are still waiting for a handoff they approve.'
+                : 'When you have dealt with this, run `knock wait` in the background again to stay reachable.'
+            }`
+          )
+        }
+        if (r.ended) return out('This Claude session ended; stopped waiting.')
+        await new Promise((res) => setTimeout(res, 2000))
       }
       return out(`Nothing arrived from colleagues in ${minutes} min. Run \`knock wait\` in the background again to keep listening.`)
     }
@@ -327,8 +355,10 @@ async function main(argv: string[]) {
         return out(ours ? 'Removed /knock. /knock-knock:knock still works.' : 'There was no /knock shortcut.')
       }
       const source = readFileSync(join(dirname(process.argv[1]), '..', 'commands', 'knock.md'), 'utf8')
+      const FALLBACK = /^- If `knock` is not on PATH.*\n/m
+      if (!FALLBACK.test(source) || !source.includes('\n---\n')) throw new Error('The plugin\'s commands/knock.md changed shape; update `knock shortcut` to match.')
       const body = source
-        .replace(/^- If `knock` is not on PATH.*\n/m, '- If `knock` is not found, the Knock Knock plugin is not enabled in this session; say so.\n')
+        .replace(FALLBACK, '- If `knock` is not found, the Knock Knock plugin is not enabled in this session; say so.\n')
         .replace(/\n---\n/, `\n---\n${MARK}\n`)
       mkdirSync(dir, { recursive: true })
       writeFileSync(file, body)

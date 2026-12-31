@@ -27,7 +27,14 @@ type Session = {
   startedAt: number
   updatedAt: number
   inbox: Delivery[]
+  /** The person let automatic items wake this session through `knock wait` (`knock wait --auto`). */
+  reachable?: boolean
+  /** Automatic wakes left before the person types in the session again. */
+  autoWakes?: number
 }
+
+/** Automatic wakes a session may take in a row, with nobody typing, once its person allowed it. */
+export const AUTO_WAKES = Number(process.env.KNOCK_AUTO_WAKES) || 10
 
 const SESSION_TTL_MS = 3 * 24 * 3600 * 1000
 /** A session that ran no hook for this long is probably gone (crashed, terminal closed). */
@@ -117,6 +124,8 @@ export class ClaudeSessions implements AgentBackend {
     s.state = state
     s.updatedAt = Date.now()
     s.ended = false
+    // The person typed: they are here, so automatic wakes start counting again.
+    if (prompt !== undefined && s.reachable) s.autoWakes = AUTO_WAKES
     if (prompt && s.title === (basename(s.cwd) || 'Claude session')) {
       const line = prompt.replace(/\s+/g, ' ').trim()
       if (line) s.title = `${basename(s.cwd)}: ${line.length > 60 ? `${line.slice(0, 59)}…` : line}`
@@ -127,6 +136,8 @@ export class ClaudeSessions implements AgentBackend {
   end(sessionId: string) {
     const s = this.sessions.get(sessionId)
     if (!s) return
+    s.reachable = false
+    s.autoWakes = 0
     if (s.inbox.length) {
       // Keep what wasn't picked up: a resumed session (same id) still gets it. Nothing new is
       // delivered to an ended session, and `knock sessions` shows what is waiting.
@@ -146,6 +157,35 @@ export class ClaudeSessions implements AgentBackend {
     s.inbox = approvedOnly ? s.inbox.filter((d) => !d.approved) : []
     this.save()
     return out
+  }
+
+  isReachable(sessionId: string) {
+    return !!this.sessions.get(sessionId)?.reachable
+  }
+
+  setReachable(sessionId: string, wakes: number) {
+    if (!this.sessions.has(sessionId)) this.register(sessionId, '')
+    const s = this.sessions.get(sessionId)!
+    s.reachable = true
+    s.autoWakes = wakes
+    this.save()
+  }
+
+  /**
+   * For `knock wait`: handoffs the person approved always wake the session. Automatic replies
+   * and follow-ups only do when the person allowed it, and only AUTO_WAKES times in a row
+   * without them typing; otherwise they wait for the next prompt, as with the Stop hook.
+   */
+  pullForWait(sessionId: string): { items: Delivery[]; ended: boolean; wakesLeft: number | null } {
+    const s = this.sessions.get(sessionId)
+    if (!s) return { items: [], ended: true, wakesLeft: null }
+    const autoOk = !!s.reachable && (s.autoWakes ?? 0) > 0
+    const items = this.pull(sessionId, !autoOk)
+    if (autoOk && items.some((d) => !d.approved)) {
+      s.autoWakes = (s.autoWakes ?? 0) - 1
+      this.save()
+    }
+    return { items, ended: !!s.ended, wakesLeft: s.reachable ? s.autoWakes ?? 0 : null }
   }
 
   /** Can receive a delivery now: not ended, and ran a hook recently (or is mid-turn). */

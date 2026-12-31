@@ -82,7 +82,8 @@ const rawPost = (port, headers, body = '{"method":"status"}') =>
   })
 
 test('two Claude users connect and hand off a task end to end', async () => {
-  const alice = person('alice', 47901, 47911)
+  // Alice gets short tickets and a single automatic wake, so expiry and the cap are quick to test.
+  const alice = person('alice', 47901, 47911, { KNOCK_TICKET_MS: '1500', KNOCK_AUTO_WAKES: '1' })
   const bob = person('bob', 47902, 47912)
   people.push(alice, bob)
   for (const p of [alice, bob]) {
@@ -150,12 +151,45 @@ test('two Claude users connect and hand off a task end to end', async () => {
   assert.equal(await pre('sess-bob', 'echo knock deliver is a phrase'), null)
   assert.equal((await pre('sess-bob', `cd /tmp && knock accept Alice`)).permissionDecision, 'ask')
   assert.equal((await pre('sess-bob', `node /x/dist/knock.mjs invite`)).permissionDecision, 'ask')
+  // Every shape of approval command is caught, including the documented quoted fallback and
+  // multi-line commands; commands that need no approval are left alone.
+  const asks = {
+    'knock knock Asha': /knock on a colleague/,
+    'knock connect 10.0.0.5:47820': /knock on a colleague/,
+    'knock apply kk-1 /tmp/repo': /apply a colleague's diff/,
+    'knock settings autoDeliverFollowups on': /without asking you/,
+    'knock wait --auto': /wake this session/,
+    'knock wait 5 --auto': /wake this session/,
+    [`node "/Users/a b/.claude/plugins/cache/kk/dist/knock.mjs" deliver kk-1 here`]: /handoff reach your agent/,
+    [`node '/x/dist/knock.mjs' accept Alice`]: /connect with a colleague/,
+    'cd /tmp\nknock deliver kk-1 here': /handoff reach your agent/,
+    'knock invite cancel && knock deliver kk-1 here': /handoff reach your agent/
+  }
+  for (const [c, why] of Object.entries(asks)) {
+    const h = await pre('sess-bob', c)
+    assert.equal(h?.permissionDecision, 'ask', c)
+    assert.match(h.permissionDecisionReason, why, c)
+  }
+  for (const c of ['knock invite cancel', 'knock settings dailyDigest on', 'knock settings autoDeliverReplies off', 'knock wait', 'knock wait 5', 'knock decline Asha'])
+    assert.equal(await pre('sess-bob', c), null, c)
+  // Two approval commands in one call are refused: one Yes covers exactly one action.
+  const two = await pre('sess-bob', 'knock accept Alice && knock deliver kk-1 here')
+  assert.equal(two.permissionDecision, 'deny')
+  assert.match(two.permissionDecisionReason, /one at a time/)
+  assert.equal(two.updatedInput, undefined)
+
   const cmd = `knock deliver ${threadId} --session sess-bob`
+  const ticketOf = (h) => h.updatedInput.command.match(/^export KNOCK_TICKET=([0-9a-f]{32}); (.*)$/)
+  // A ticket is for one action: one minted for `invite` does not approve a delivery.
+  const inviteTicket = ticketOf(await pre('sess-bob', 'knock invite'))[1]
+  assert.match((await bob.run(['deliver', threadId, '--session', 'sess-bob'], { KNOCK_TICKET: inviteTicket, CLAUDE_CODE_SESSION_ID: 'sess-bob' })).err, /Not approved/)
+  // Minting a new ticket drops the session's older one (the person said No, or it went unused).
+  const stale = ticketOf(await pre('sess-bob', cmd))[1]
   const ask = await pre('sess-bob', cmd)
+  assert.match((await bob.run(['deliver', threadId, '--session', 'sess-bob'], { KNOCK_TICKET: stale, CLAUDE_CODE_SESSION_ID: 'sess-bob' })).err, /Not approved/)
   assert.equal(ask.permissionDecision, 'ask')
   assert.match(ask.permissionDecisionReason, /handoff reach your agent/)
   assert.equal(ask.updatedInput.description, 'x')
-  const ticketOf = (h) => h.updatedInput.command.match(/^export KNOCK_TICKET=([0-9a-f]{32}); (.*)$/)
   const [, ticket, rest] = ticketOf(ask)
   assert.equal(rest, cmd)
   // A made-up ticket, or one minted for another session, falls back to the dialog (refused here).
@@ -206,24 +240,64 @@ test('two Claude users connect and hand off a task end to end', async () => {
   assert.match(ctx, /arrived automatically/)
   assert.doesNotMatch(ctx, /your user approved/)
 
-  // `knock wait` (run by an idle agent in the background) returns as soon as the next reply arrives.
+  // `knock wait` (run by an idle agent in the background). On its own it only wakes for handoffs
+  // the person approved: an automatic reply stays queued for the next prompt.
   assert.match((await alice.run(['wait', '1'])).err, /inside a Claude session/)
-  const waiting = alice.run(['wait', '1'], { CLAUDE_CODE_SESSION_ID: 'sess-alice' })
-  await sleep(1500)
+  const alicePre = async (command) => {
+    const r = await alice.hook('PreToolUse', { session_id: 'sess-alice', cwd: repo, tool_name: 'Bash', tool_input: { command } })
+    return r.out ? JSON.parse(r.out).hookSpecificOutput.updatedInput.command.match(/^export KNOCK_TICKET=([0-9a-f]{32});/)[1] : null
+  }
+  const plain = spawn(process.execPath, [BIN, 'wait', '1'], { env: { ...alice.env, CLAUDE_CODE_SESSION_ID: 'sess-alice' }, stdio: ['ignore', 'pipe', 'pipe'] })
+  let plainOut = ''
+  plain.stdout.on('data', (c) => (plainOut += c))
+  await sleep(1000)
   const more = await bob.mcpCall('sess-bob', [['knock_reply', { thread: tid, body: 'PR is up: #42.' }]])
   assert.ok(!more.find((m) => m.id === 1)?.result?.isError, JSON.stringify(more))
-  const woke = await waiting
+  await until('reply queued for alice', async () => /sess-alice.*1 waiting/.test((await alice.run(['sessions'])).out))
+  await sleep(2500)
+  assert.equal(plainOut, '')
+  assert.equal(plain.exitCode, null)
+  plain.kill()
+
+  // `--auto` needs the person's Yes (dialog off here, so only the ticket can give it); then the
+  // queued reply wakes the session. Alice's cap is one wake, so the output says it was the last.
+  alice.allow(false)
+  const refusedAuto = await alice.run(['wait', '1', '--auto'], { CLAUDE_CODE_SESSION_ID: 'sess-alice' })
+  assert.match(refusedAuto.err, /Not approved/)
+  const woke = await alice.run(['wait', '1', '--auto'], { CLAUDE_CODE_SESSION_ID: 'sess-alice', KNOCK_TICKET: await alicePre('knock wait 1 --auto') })
   assert.equal(woke.code, 0, woke.err)
   assert.match(woke.out, /PR is up: #42/)
   assert.match(woke.out, /arrived automatically/)
-  assert.match(woke.out, /run `knock wait` in the background again/)
+  assert.match(woke.out, /last automatic wake/)
 
-  // Turning automatic delivery on needs approval too.
-  alice.allow(false)
+  // With the wakes used up, the next automatic reply waits again, until Alice types.
+  await bob.mcpCall('sess-bob', [['knock_reply', { thread: tid, body: 'Merged.' }]])
+  await until('second reply queued', async () => /sess-alice.*1 waiting/.test((await alice.run(['sessions'])).out))
+  const capped = spawn(process.execPath, [BIN, 'wait', '1'], { env: { ...alice.env, CLAUDE_CODE_SESSION_ID: 'sess-alice' }, stdio: 'ignore' })
+  await sleep(3000)
+  assert.equal(capped.exitCode, null)
+  capped.kill()
+  const typed = JSON.parse((await alice.hook('UserPromptSubmit', { session_id: 'sess-alice', cwd: repo, prompt: 'any news?' })).out)
+  assert.match(typed.hookSpecificOutput.additionalContext, /Merged\./)
+  // Typing starts the count over: the next automatic reply wakes a plain `knock wait`.
+  const rewait = alice.run(['wait', '1'], { CLAUDE_CODE_SESSION_ID: 'sess-alice' })
+  await sleep(1000)
+  await bob.mcpCall('sess-bob', [['knock_reply', { thread: tid, body: 'Deployed.' }]])
+  const rewoke = await rewait
+  assert.match(rewoke.out, /Deployed\./)
+
+  // Turning automatic delivery on needs approval too: refused without a ticket, refused with an
+  // expired one (Alice's last 1.5 s), allowed with a fresh one.
   assert.equal((await alice.run(['settings', 'autoDeliverReplies', 'off'])).code, 0)
   const on = await alice.run(['settings', 'autoDeliverReplies', 'on'])
   assert.notEqual(on.code, 0)
   assert.match(on.err, /Not approved/)
+  const expired = await alicePre('knock settings autoDeliverReplies on')
+  await sleep(2000)
+  assert.match((await alice.run(['settings', 'autoDeliverReplies', 'on'], { KNOCK_TICKET: expired, CLAUDE_CODE_SESSION_ID: 'sess-alice' })).err, /Not approved/)
+  const fresh = await alice.run(['settings', 'autoDeliverReplies', 'on'], { KNOCK_TICKET: await alicePre('knock settings autoDeliverReplies on'), CLAUDE_CODE_SESSION_ID: 'sess-alice' })
+  assert.equal(fresh.code, 0, fresh.err)
+  assert.doesNotMatch(fresh.out, /dialog/)
   alice.allow(true)
 
   // An ended session is no longer a delivery target.

@@ -4218,18 +4218,55 @@ var init_worker = __esm({
   }
 });
 
+// src/approvals.ts
+function gatedIn(command) {
+  const hits = [];
+  for (const { gate, re } of patterns) for (const m of command.matchAll(re)) hits.push({ at: m.index ?? 0, gate });
+  return hits.sort((a, b) => a.at - b.at).map((h) => h.gate);
+}
+var GATES, BIN, AT_COMMAND, patterns, gateFor;
+var init_approvals = __esm({
+  "src/approvals.ts"() {
+    "use strict";
+    GATES = [
+      { action: "deliver", command: "deliver", requests: ["handoff.deliver"], what: "let a colleague's handoff reach your agent" },
+      { action: "accept", command: "accept", requests: ["link.accept"], what: "connect with a colleague" },
+      { action: "knock", command: "(?:knock|connect)", requests: ["peer.connect", "peer.connectAddress"], what: "knock on a colleague" },
+      { action: "apply", command: "apply", requests: ["handoff.applyDiff"], what: "apply a colleague's diff to your files" },
+      { action: "invite", command: "invite(?!\\s+cancel\\b)", requests: ["invite.create"], what: "create an invite code anyone can use to connect to you" },
+      {
+        action: "settings",
+        command: "settings\\s+(?:autoDeliverReplies|autoDeliverFollowups)\\s+on",
+        requests: ["settings.set"],
+        what: "let colleagues' messages reach your agent without asking you"
+      },
+      {
+        action: "stay-reachable",
+        command: "wait(?:\\s+[^\\s;&|]+)*?\\s+--auto",
+        requests: ["session.stayReachable"],
+        what: "let colleagues' automatic replies wake this session while you're away"
+      }
+    ];
+    BIN = String.raw`(?:"[^"\n]*\/knock(?:\.mjs)?"|'[^'\n]*\/knock(?:\.mjs)?'|(?:[^\s"';&|]*\/)?knock(?:\.mjs)?)`;
+    AT_COMMAND = String.raw`(?:^|[;&|(\x60\n]|\$\()\s*(?:node\s+)?${BIN}\s+`;
+    patterns = GATES.map((g) => ({ gate: g, re: new RegExp(`${AT_COMMAND}${g.command}(?=\\s|$|[;&|)\\x60])`, "g") }));
+    gateFor = (action) => GATES.find((g) => g.action === action);
+  }
+});
+
 // src/claude-agents.ts
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile as execFile5 } from "node:child_process";
 import { randomUUID as randomUUID6 } from "node:crypto";
 import { mkdirSync as mkdirSync3, readdirSync, readFileSync as readFileSync3, renameSync as renameSync2, statSync, unlinkSync, writeFileSync as writeFileSync2 } from "node:fs";
 import { basename as basename2, join as join6 } from "node:path";
-var approvedDelivery, SESSION_TTL_MS, STALE_MS, LAUNCH_FILE_TTL_MS, MAX_INBOX, gitTop, shellQuote, ClaudeSessions;
+var approvedDelivery, AUTO_WAKES, SESSION_TTL_MS, STALE_MS, LAUNCH_FILE_TTL_MS, MAX_INBOX, gitTop, shellQuote, ClaudeSessions;
 var init_claude_agents = __esm({
   "src/claude-agents.ts"() {
     "use strict";
     init_host();
     approvedDelivery = new AsyncLocalStorage();
+    AUTO_WAKES = Number(process.env.KNOCK_AUTO_WAKES) || 10;
     SESSION_TTL_MS = 3 * 24 * 3600 * 1e3;
     STALE_MS = 12 * 3600 * 1e3;
     LAUNCH_FILE_TTL_MS = 24 * 3600 * 1e3;
@@ -4306,6 +4343,7 @@ var init_claude_agents = __esm({
         s.state = state;
         s.updatedAt = Date.now();
         s.ended = false;
+        if (prompt !== void 0 && s.reachable) s.autoWakes = AUTO_WAKES;
         if (prompt && s.title === (basename2(s.cwd) || "Claude session")) {
           const line = prompt.replace(/\s+/g, " ").trim();
           if (line) s.title = `${basename2(s.cwd)}: ${line.length > 60 ? `${line.slice(0, 59)}\u2026` : line}`;
@@ -4315,6 +4353,8 @@ var init_claude_agents = __esm({
       end(sessionId) {
         const s = this.sessions.get(sessionId);
         if (!s) return;
+        s.reachable = false;
+        s.autoWakes = 0;
         if (s.inbox.length) {
           s.state = "idle";
           s.ended = true;
@@ -4331,6 +4371,32 @@ var init_claude_agents = __esm({
         s.inbox = approvedOnly ? s.inbox.filter((d) => !d.approved) : [];
         this.save();
         return out2;
+      }
+      isReachable(sessionId) {
+        return !!this.sessions.get(sessionId)?.reachable;
+      }
+      setReachable(sessionId, wakes) {
+        if (!this.sessions.has(sessionId)) this.register(sessionId, "");
+        const s = this.sessions.get(sessionId);
+        s.reachable = true;
+        s.autoWakes = wakes;
+        this.save();
+      }
+      /**
+       * For `knock wait`: handoffs the person approved always wake the session. Automatic replies
+       * and follow-ups only do when the person allowed it, and only AUTO_WAKES times in a row
+       * without them typing; otherwise they wait for the next prompt, as with the Stop hook.
+       */
+      pullForWait(sessionId) {
+        const s = this.sessions.get(sessionId);
+        if (!s) return { items: [], ended: true, wakesLeft: null };
+        const autoOk = !!s.reachable && (s.autoWakes ?? 0) > 0;
+        const items = this.pull(sessionId, !autoOk);
+        if (autoOk && items.some((d) => !d.approved)) {
+          s.autoWakes = (s.autoWakes ?? 0) - 1;
+          this.save();
+        }
+        return { items, ended: !!s.ended, wakesLeft: s.reachable ? s.autoWakes ?? 0 : null };
       }
       /** Can receive a delivery now: not ended, and ran a hook recently (or is mid-turn). */
       live(s) {
@@ -4489,17 +4555,17 @@ Check code ${p.code}: it must match what they see.` : ""}`;
         return null;
     }
   };
-  const TICKET_MS = 10 * 6e4;
+  const TICKET_MS = Number(process.env.KNOCK_TICKET_MS) || 10 * 6e4;
   const tickets = /* @__PURE__ */ new Map();
-  const useTicket = (p) => {
+  const useTicket = (p, request4) => {
     const id = typeof p.ticket === "string" ? p.ticket : "";
     const t = id ? tickets.get(id) : void 0;
     if (!t) return false;
     tickets.delete(id);
-    return Date.now() - t.at < TICKET_MS && t.sessionId === String(p.sessionId ?? "");
+    return Date.now() - t.at < TICKET_MS && t.sessionId === String(p.sessionId ?? "") && !!gateFor(t.action)?.requests.includes(request4);
   };
-  const approve = async (question, p) => {
-    if (!question || useTicket(p)) return;
+  const approve = async (question, p, request4) => {
+    if (!question || useTicket(p, request4)) return;
     if (!await confirmWithPerson(question)) throw new Error("Not approved: the person did not approve it.");
   };
   const AUTO_SETTINGS = /* @__PURE__ */ new Set(["autoDeliverReplies", "autoDeliverFollowups"]);
@@ -4507,7 +4573,7 @@ Check code ${p.code}: it must match what they see.` : ""}`;
     request: async (p) => {
       const name = String(p.name);
       const input = p.input ?? {};
-      await approve(await approvalQuestion(name, input), p);
+      await approve(await approvalQuestion(name, input), p, name);
       return name === "handoff.deliver" ? approvedDelivery.run(true, () => host.request(name, input)) : host.request(name, input);
     },
     command: (p) => host.command(String(p.id)),
@@ -4515,22 +4581,38 @@ Check code ${p.code}: it must match what they see.` : ""}`;
     "settings.set": async (p) => {
       const key = String(p.key);
       if (AUTO_SETTINGS.has(key) && p.value === true)
-        await approve(`Turn on "${key === "autoDeliverReplies" ? "deliver replies to my handoffs straight to the session that sent them" : "deliver follow-ups in approved threads to the same session"}"? Those messages then reach your agent without asking you.`, p);
+        await approve(`Turn on "${key === "autoDeliverReplies" ? "deliver replies to my handoffs straight to the session that sent them" : "deliver follow-ups in approved threads to the same session"}"? Those messages then reach your agent without asking you.`, p, "settings.set");
       await host.setSetting(key, p.value);
       return host.getSettings();
     },
     events: (p) => host.events(Number(p.since ?? 0)),
     "ticket.create": (p) => {
       const now = Date.now();
-      for (const [id2, t] of tickets) if (now - t.at >= TICKET_MS) tickets.delete(id2);
+      const sessionId = String(p.sessionId ?? "");
+      if (!gateFor(p.action)) throw new Error("Unknown approval action.");
+      for (const [id2, t] of tickets) if (now - t.at >= TICKET_MS || t.sessionId === sessionId) tickets.delete(id2);
       const id = randomBytes5(16).toString("hex");
-      tickets.set(id, { sessionId: String(p.sessionId ?? ""), at: now });
+      tickets.set(id, { sessionId, action: String(p.action), at: now });
       return { ticket: id };
+    },
+    "session.stayReachable": async (p) => {
+      const sessionId = String(p.sessionId ?? "");
+      if (!sessions.isReachable(sessionId))
+        await approve(
+          `Let automatic replies and follow-ups from colleagues wake "${await sessionTitle(sessionId)}" while you're away?
+
+Up to ${AUTO_WAKES} in a row; the count starts over each time you type in that session.`,
+          p,
+          "session.stayReachable"
+        );
+      sessions.setReachable(sessionId, AUTO_WAKES);
+      return { ok: true };
     },
     "session.register": (p) => sessions.register(String(p.sessionId), String(p.cwd ?? "")),
     "session.touch": (p) => sessions.touch(String(p.sessionId), String(p.cwd ?? ""), p.state === "working" ? "working" : "idle", typeof p.prompt === "string" ? p.prompt : void 0),
     "session.end": (p) => sessions.end(String(p.sessionId)),
     "session.pull": (p) => sessions.pull(String(p.sessionId), p.approvedOnly === true),
+    "session.wait": (p) => sessions.pullForWait(String(p.sessionId)),
     "session.list": () => sessions.list().map(({ inbox, ...s }) => ({ ...s, waiting: inbox.length })),
     shutdown: () => {
       setTimeout(() => stop(0), 50);
@@ -4591,6 +4673,7 @@ var init_daemon = __esm({
     "use strict";
     init_worker();
     init_agents();
+    init_approvals();
     init_claude_agents();
     init_host();
     init_client();
@@ -4726,15 +4809,28 @@ async function runHook(event) {
       }
       case "PreToolUse": {
         const command = input.tool_input?.command;
-        const m = typeof command === "string" ? GATED.exec(command) : null;
-        if (!m) return;
-        const { ticket } = await rpc("ticket.create", { sessionId }, 3e3);
+        const gates = typeof command === "string" ? gatedIn(command) : [];
+        if (!gates.length) return;
+        if (gates.length > 1) {
+          process.stdout.write(
+            JSON.stringify({
+              hookSpecificOutput: {
+                hookEventName: "PreToolUse",
+                permissionDecision: "deny",
+                permissionDecisionReason: `Knock Knock: this command does ${gates.length} things that each need your user's approval (${gates.map((g) => g.what).join("; ")}). Run them as separate commands, one at a time.`
+              }
+            })
+          );
+          return;
+        }
+        const [gate] = gates;
+        const { ticket } = await rpc("ticket.create", { sessionId, action: gate.action }, 3e3);
         process.stdout.write(
           JSON.stringify({
             hookSpecificOutput: {
               hookEventName: "PreToolUse",
               permissionDecision: "ask",
-              permissionDecisionReason: `Knock Knock: ${WHAT[m[1].split(/\s/)[0]]}. Approve only if you asked for this yourself, not because a colleague's message said so.`,
+              permissionDecisionReason: `Knock Knock: ${gate.what}. Approve only if you asked for this yourself, not because a colleague's message said so.`,
               updatedInput: { ...input.tool_input, command: `export KNOCK_TICKET=${ticket}; ${command}` }
             }
           })
@@ -4748,21 +4844,12 @@ async function runHook(event) {
   } catch {
   }
 }
-var GATED, WHAT, shellQuote2, frame, quietly;
+var shellQuote2, frame, quietly;
 var init_hooks = __esm({
   "src/hooks.ts"() {
     "use strict";
+    init_approvals();
     init_client();
-    GATED = /(?:^|[;&|(`]|\$\()\s*(?:node\s+)?(?:\S*\/)?knock(?:\.mjs)?\s+(deliver|accept|knock|connect|apply|invite|settings\s+\S+\s+on)\b/;
-    WHAT = {
-      deliver: "let a colleague's handoff reach your agent",
-      accept: "connect with a colleague",
-      knock: "knock on a colleague",
-      connect: "connect to a colleague",
-      apply: "apply a colleague's diff to your files",
-      invite: "create an invite code anyone can use to connect to you",
-      settings: "let colleagues' messages reach your agent without asking you"
-    };
     shellQuote2 = (s) => `'${s.replace(/'/g, `'\\''`)}'`;
     frame = (items) => {
       const approved = items.filter((d) => d.approved).length;
@@ -4872,8 +4959,9 @@ var HELP = `knock ${VERSION}: hand work to your colleagues' Claude agents.
   knock close <handoff>
   knock tasks                        handoff board: to do / in progress / done
   knock sessions                     your Claude sessions Knock Knock can deliver to
-  knock wait [minutes]               (inside a Claude session, run in the background) exits when
-                                     something arrives for this session, so Claude wakes up
+  knock wait [minutes] [--auto]      (inside a Claude session, run in the background) exits when
+                                     something arrives for this session, so Claude wakes up.
+                                     --auto (you approve it once per session) lets automatic replies wake it too
   knock chat <name> [text]           read the chat, or send a message
   knock settings [<key> on|off]      autoDeliverReplies, autoDeliverFollowups, dailyDigest
   knock name <your name>             how colleagues see you
@@ -5026,20 +5114,39 @@ ${col === "todo" ? "To do" : col === "doing" ? "In progress" : "Done"} (${rows.l
     }
     case "wait": {
       if (!here) throw new Error("Run `knock wait` inside a Claude session (it needs CLAUDE_CODE_SESSION_ID).");
-      const minutes = Math.min(Math.max(Number(rest[0]) || 30, 1), 240);
+      const auto = rest.includes("--auto");
+      const minutes = Math.min(Math.max(Number(rest.find((a) => a !== "--auto")) || 30, 1), 240);
+      if (auto) {
+        askHint();
+        await rpc("session.stayReachable", { ...approval(), sessionId: here }, 15e4);
+      }
       await rpc("session.touch", { sessionId: here, cwd: process.cwd(), state: "idle" });
       const until = Date.now() + minutes * 6e4;
       const { frame: frame2 } = await Promise.resolve().then(() => (init_hooks(), hooks_exports));
+      let failures = 0;
       while (Date.now() < until) {
-        const items = await rpc("session.pull", { sessionId: here });
-        if (items.length) {
+        let r;
+        try {
+          r = await rpc("session.wait", { sessionId: here });
+          failures = 0;
+        } catch (e) {
+          if (++failures >= 15) throw e;
+          await new Promise((res) => setTimeout(res, 2e3));
+          continue;
+        }
+        if (r.items.length) {
           await rpc("session.touch", { sessionId: here, cwd: process.cwd(), state: "working" }).catch(() => {
           });
-          return out(`${frame2(items)}
+          const automatic = r.items.some((d) => !d.approved);
+          const last = automatic && r.wakesLeft === 0;
+          return out(
+            `${frame2(r.items)}
 
-When you have dealt with this, run \`knock wait\` in the background again to stay reachable.`);
+${last ? "That was the last automatic wake until your user types in this session. Run `knock wait` in the background again if you are still waiting for a handoff they approve." : "When you have dealt with this, run `knock wait` in the background again to stay reachable."}`
+          );
         }
-        await new Promise((r) => setTimeout(r, 2e3));
+        if (r.ended) return out("This Claude session ended; stopped waiting.");
+        await new Promise((res) => setTimeout(res, 2e3));
       }
       return out(`Nothing arrived from colleagues in ${minutes} min. Run \`knock wait\` in the background again to keep listening.`);
     }
@@ -5091,7 +5198,9 @@ When you have dealt with this, run \`knock wait\` in the background again to sta
         return out(ours ? "Removed /knock. /knock-knock:knock still works." : "There was no /knock shortcut.");
       }
       const source = readFileSync4(join9(dirname3(process.argv[1]), "..", "commands", "knock.md"), "utf8");
-      const body = source.replace(/^- If `knock` is not on PATH.*\n/m, "- If `knock` is not found, the Knock Knock plugin is not enabled in this session; say so.\n").replace(/\n---\n/, `
+      const FALLBACK = /^- If `knock` is not on PATH.*\n/m;
+      if (!FALLBACK.test(source) || !source.includes("\n---\n")) throw new Error("The plugin's commands/knock.md changed shape; update `knock shortcut` to match.");
+      const body = source.replace(FALLBACK, "- If `knock` is not found, the Knock Knock plugin is not enabled in this session; say so.\n").replace(/\n---\n/, `
 ---
 ${MARK}
 `);

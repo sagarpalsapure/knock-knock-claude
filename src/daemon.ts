@@ -7,7 +7,8 @@ import { rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import activate from '../core/worker'
 import { useAgentBackend } from '../core/agents'
-import { approvedDelivery, ClaudeSessions } from './claude-agents'
+import { gateFor } from './approvals'
+import { AUTO_WAKES, approvedDelivery, ClaudeSessions } from './claude-agents'
 import { confirmWithPerson, createHost, knockHome, notifyDesktop } from './host'
 import { CONTROL_PORT, mcpPort as standaloneMcpPort, probeMcp, VERSION } from './client'
 
@@ -106,19 +107,20 @@ export async function runDaemon(): Promise<void> {
     }
   }
   // Approval tickets: the PreToolUse hook mints one for a `knock` command that needs approval
-  // and makes Claude Code ask the person, in the session, before the command runs. A command
-  // that carries a valid ticket skips the dialog; anything else still gets the dialog.
-  const TICKET_MS = 10 * 60_000
-  const tickets = new Map<string, { sessionId: string; at: number }>()
-  const useTicket = (p: Record<string, unknown>): boolean => {
+  // and makes Claude Code ask the person, in the session, before the command runs. A ticket is
+  // for one action (src/approvals.ts) in one session, used once; a request that carries a valid
+  // ticket for it skips the dialog, and anything else still gets the dialog.
+  const TICKET_MS = Number(process.env.KNOCK_TICKET_MS) || 10 * 60_000
+  const tickets = new Map<string, { sessionId: string; action: string; at: number }>()
+  const useTicket = (p: Record<string, unknown>, request: string): boolean => {
     const id = typeof p.ticket === 'string' ? p.ticket : ''
     const t = id ? tickets.get(id) : undefined
     if (!t) return false
     tickets.delete(id)
-    return Date.now() - t.at < TICKET_MS && t.sessionId === String(p.sessionId ?? '')
+    return Date.now() - t.at < TICKET_MS && t.sessionId === String(p.sessionId ?? '') && !!gateFor(t.action)?.requests.includes(request)
   }
-  const approve = async (question: string | null, p: Record<string, unknown>) => {
-    if (!question || useTicket(p)) return
+  const approve = async (question: string | null, p: Record<string, unknown>, request: string) => {
+    if (!question || useTicket(p, request)) return
     if (!(await confirmWithPerson(question))) throw new Error('Not approved: the person did not approve it.')
   }
   const AUTO_SETTINGS = new Set(['autoDeliverReplies', 'autoDeliverFollowups'])
@@ -127,7 +129,7 @@ export async function runDaemon(): Promise<void> {
     request: async (p) => {
       const name = String(p.name)
       const input = (p.input ?? {}) as Record<string, unknown>
-      await approve(await approvalQuestion(name, input), p)
+      await approve(await approvalQuestion(name, input), p, name)
       return name === 'handoff.deliver' ? approvedDelivery.run(true, () => host.request(name, input)) : host.request(name, input)
     },
     command: (p) => host.command(String(p.id)),
@@ -135,22 +137,38 @@ export async function runDaemon(): Promise<void> {
     'settings.set': async (p) => {
       const key = String(p.key)
       if (AUTO_SETTINGS.has(key) && p.value === true)
-        await approve(`Turn on "${key === 'autoDeliverReplies' ? 'deliver replies to my handoffs straight to the session that sent them' : 'deliver follow-ups in approved threads to the same session'}"? Those messages then reach your agent without asking you.`, p)
+        await approve(`Turn on "${key === 'autoDeliverReplies' ? 'deliver replies to my handoffs straight to the session that sent them' : 'deliver follow-ups in approved threads to the same session'}"? Those messages then reach your agent without asking you.`, p, 'settings.set')
       await host.setSetting(key, p.value as never)
       return host.getSettings()
     },
     events: (p) => host.events(Number(p.since ?? 0)),
     'ticket.create': (p) => {
       const now = Date.now()
-      for (const [id, t] of tickets) if (now - t.at >= TICKET_MS) tickets.delete(id)
+      const sessionId = String(p.sessionId ?? '')
+      if (!gateFor(p.action)) throw new Error('Unknown approval action.')
+      // One open ticket per session: a ticket left over from a command that never used it
+      // (the person said No, or the command failed early) is dropped when the next one is minted.
+      for (const [id, t] of tickets) if (now - t.at >= TICKET_MS || t.sessionId === sessionId) tickets.delete(id)
       const id = randomBytes(16).toString('hex')
-      tickets.set(id, { sessionId: String(p.sessionId ?? ''), at: now })
+      tickets.set(id, { sessionId, action: String(p.action), at: now })
       return { ticket: id }
+    },
+    'session.stayReachable': async (p) => {
+      const sessionId = String(p.sessionId ?? '')
+      if (!sessions.isReachable(sessionId))
+        await approve(
+          `Let automatic replies and follow-ups from colleagues wake "${await sessionTitle(sessionId)}" while you're away?\n\nUp to ${AUTO_WAKES} in a row; the count starts over each time you type in that session.`,
+          p,
+          'session.stayReachable'
+        )
+      sessions.setReachable(sessionId, AUTO_WAKES)
+      return { ok: true }
     },
     'session.register': (p) => sessions.register(String(p.sessionId), String(p.cwd ?? '')),
     'session.touch': (p) => sessions.touch(String(p.sessionId), String(p.cwd ?? ''), p.state === 'working' ? 'working' : 'idle', typeof p.prompt === 'string' ? p.prompt : undefined),
     'session.end': (p) => sessions.end(String(p.sessionId)),
     'session.pull': (p) => sessions.pull(String(p.sessionId), p.approvedOnly === true),
+    'session.wait': (p) => sessions.pullForWait(String(p.sessionId)),
     'session.list': () => sessions.list().map(({ inbox, ...s }) => ({ ...s, waiting: inbox.length })),
     shutdown: () => {
       setTimeout(() => stop(0), 50)
