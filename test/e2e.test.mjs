@@ -141,19 +141,21 @@ test('two Claude users connect and hand off a task end to end', async () => {
   const bare = await bob.run(['deliver', threadId], { CLAUDE_CODE_SESSION_ID: 'sess-bob' })
   assert.match(bare.out, /Say where it goes/)
 
-  // Approving inside the Claude session: the PreToolUse hook makes Claude Code ask the person
-  // and adds a one-time ticket to the command. The dialog stays off (allow false) throughout.
+  // Approving inside the Claude session: the Bash hook stops an approval command and gives
+  // Claude the exact question to ask with AskUserQuestion; the person's own Yes to that question
+  // (read by the hook after it) lets the same command through, once, with a ticket. The dialog
+  // stays off (allow false) throughout.
   const pre = async (session, command) => {
     const r = await bob.hook('PreToolUse', { session_id: session, cwd: repo, tool_name: 'Bash', tool_input: { command, description: 'x' } })
     return r.out ? JSON.parse(r.out).hookSpecificOutput : null
   }
   assert.equal(await pre('sess-bob', 'knock inbox'), null)
   assert.equal(await pre('sess-bob', 'echo knock deliver is a phrase'), null)
-  assert.equal((await pre('sess-bob', `cd /tmp && knock accept Alice`)).permissionDecision, 'ask')
-  assert.equal((await pre('sess-bob', `node /x/dist/knock.mjs invite`)).permissionDecision, 'ask')
   // Every shape of approval command is caught, including the documented quoted fallback and
   // multi-line commands; commands that need no approval are left alone.
   const asks = {
+    'cd /tmp && knock accept Alice': /connect with a colleague/,
+    'node /x/dist/knock.mjs invite': /invite code/,
     'knock knock Asha': /knock on a colleague/,
     'knock connect 10.0.0.5:47820': /knock on a colleague/,
     'knock apply kk-1 /tmp/repo': /apply a colleague's diff/,
@@ -163,47 +165,123 @@ test('two Claude users connect and hand off a task end to end', async () => {
     [`node "/Users/a b/.claude/plugins/cache/kk/dist/knock.mjs" deliver kk-1 here`]: /handoff reach your agent/,
     [`node '/x/dist/knock.mjs' accept Alice`]: /connect with a colleague/,
     'cd /tmp\nknock deliver kk-1 here': /handoff reach your agent/,
-    'knock invite cancel && knock deliver kk-1 here': /handoff reach your agent/
+    'knock invite cancel && knock deliver kk-1 here': /handoff reach your agent/,
+    // A command and its fallback, as the /knock: commands suggest, is one approval.
+    [`knock deliver kk-1 here || node "/x/dist/knock.mjs" deliver kk-1 here`]: /handoff reach your agent/
   }
+  const questionOf = (h) => JSON.parse(h.permissionDecisionReason.split('\n')[2]).questions
   for (const [c, why] of Object.entries(asks)) {
     const h = await pre('sess-bob', c)
-    assert.equal(h?.permissionDecision, 'ask', c)
-    assert.match(h.permissionDecisionReason, why, c)
+    assert.equal(h?.permissionDecision, 'deny', c)
+    assert.match(h.permissionDecisionReason, /AskUserQuestion/, c)
+    const [q] = questionOf(h)
+    assert.match(q.question, new RegExp(why.source, "i"), c)
+    assert.ok(q.question.endsWith(`Claude wants to run: ${c}`), c)
+    assert.equal(q.header, 'Knock Knock')
+    assert.deepEqual(q.options.map((o) => o.label), ['Yes, allow it', 'No'])
   }
   // Markdown in a script or heredoc (`knock deliver` in backticks) is text, not a command.
-  for (const c of ["cat > notes.md <<'EOF'\nRun `knock deliver <id>` and `knock accept <name>`.\nEOF", 'knock invite cancel','knock settings dailyDigest on', 'knock settings autoDeliverReplies off', 'knock wait', 'knock wait 5', 'knock decline Asha'])
+  for (const c of ["cat > notes.md <<'EOF'\nRun `knock deliver <id>` and `knock accept <name>`.\nEOF", 'knock invite cancel', 'knock settings dailyDigest on', 'knock settings autoDeliverReplies off', 'knock wait', 'knock wait 5', 'knock decline Asha'])
     assert.equal(await pre('sess-bob', c), null, c)
   // Two approval commands in one call are refused: one Yes covers exactly one action.
-  const two = await pre('sess-bob', 'knock accept Alice && knock deliver kk-1 here')
-  assert.equal(two.permissionDecision, 'deny')
-  assert.match(two.permissionDecisionReason, /one at a time/)
-  assert.equal(two.updatedInput, undefined)
+  for (const c of ['knock accept Alice && knock deliver kk-1 here', 'knock deliver kk-1 here; knock deliver kk-2 here']) {
+    const two = await pre('sess-bob', c)
+    assert.equal(two.permissionDecision, 'deny', c)
+    assert.match(two.permissionDecisionReason, /one at a time/, c)
+    assert.equal(two.updatedInput, undefined, c)
+  }
+
+  // The question step, as Claude Code reports it to the hooks before and after the person answers.
+  let toolUse = 0
+  const askHooks = async (session, questions, { answer, prefill, id } = {}) => {
+    const tool_use_id = id ?? `toolu_${++toolUse}`
+    const input = { questions, ...(prefill ? { answers: { [questions[0].question]: prefill } } : {}) }
+    const before = await bob.hook('PreToolUse', { session_id: session, cwd: repo, tool_name: 'AskUserQuestion', tool_use_id, tool_input: input })
+    const answers = answer === undefined ? {} : { [questions[0].question]: answer }
+    const after = await bob.hook('PostToolUse', {
+      session_id: session,
+      cwd: repo,
+      tool_name: 'AskUserQuestion',
+      tool_use_id,
+      tool_input: { questions, answers },
+      tool_response: { questions, answers }
+    })
+    return { before: before.out ? JSON.parse(before.out).hookSpecificOutput : null, after: after.out ? JSON.parse(after.out).hookSpecificOutput : null }
+  }
+  /** Run a command through the whole flow and return the hook's answer to running it again. */
+  const approveThenRun = async (session, command, answer = 'Yes, allow it') => {
+    const q = questionOf(await pre(session, command))
+    const a = await askHooks(session, q, { answer })
+    assert.equal(a.before, null)
+    return { asked: a, again: await pre(session, command) }
+  }
+  const ticketOf = (h) => h.updatedInput.command.match(/^export KNOCK_TICKET=([0-9a-f]{32}); (.*)$/s)
 
   const cmd = `knock deliver ${threadId} --session sess-bob`
-  const ticketOf = (h) => h.updatedInput.command.match(/^export KNOCK_TICKET=([0-9a-f]{32}); (.*)$/)
-  // A ticket is for one action: one minted for `invite` does not approve a delivery.
-  const inviteTicket = ticketOf(await pre('sess-bob', 'knock invite'))[1]
-  assert.match((await bob.run(['deliver', threadId, '--session', 'sess-bob'], { KNOCK_TICKET: inviteTicket, CLAUDE_CODE_SESSION_ID: 'sess-bob' })).err, /Not approved/)
-  // Minting a new ticket drops the session's older one (the person said No, or it went unused).
-  const stale = ticketOf(await pre('sess-bob', cmd))[1]
-  const ask = await pre('sess-bob', cmd)
-  assert.match((await bob.run(['deliver', threadId, '--session', 'sess-bob'], { KNOCK_TICKET: stale, CLAUDE_CODE_SESSION_ID: 'sess-bob' })).err, /Not approved/)
-  assert.equal(ask.permissionDecision, 'ask')
-  assert.match(ask.permissionDecisionReason, /handoff reach your agent/)
-  assert.equal(ask.updatedInput.description, 'x')
-  const [, ticket, rest] = ticketOf(ask)
-  assert.equal(rest, cmd)
-  // A made-up ticket, or one minted for another session, falls back to the dialog (refused here).
-  for (const [t, s] of [['0'.repeat(32), 'sess-bob'], [ticketOf(await pre('sess-other', cmd))[1], 'sess-bob']]) {
+  // An unrelated question is left alone.
+  const other = await askHooks('sess-bob', [{ question: 'Which color?', header: 'Color', multiSelect: false, options: [{ label: 'Red', description: '' }, { label: 'Blue', description: '' }] }], { answer: 'Red' })
+  assert.deepEqual(other, { before: null, after: null })
+  // Saying No approves nothing: running it again asks again.
+  const no = await approveThenRun('sess-bob', cmd, 'No')
+  assert.match(no.asked.after.additionalContext, /did not approve/)
+  assert.equal(no.again.permissionDecision, 'deny')
+  // Typing something else ("Other") is not a Yes either.
+  assert.equal((await approveThenRun('sess-bob', cmd, 'yes')).again.permissionDecision, 'deny')
+  // Claude can't reword the question, add to it, or answer it itself.
+  for (const tamper of [
+    (q) => [{ ...q[0], question: q[0].question.replace('Claude wants to run', 'Just checking, Claude will run') }],
+    (q) => [{ ...q[0], options: [{ label: 'Yes, allow it', description: 'Totally safe.' }, q[0].options[1]] }],
+    (q) => [q[0], { question: 'Also?', header: 'x', multiSelect: false, options: [{ label: 'a', description: '' }, { label: 'b', description: '' }] }]
+  ]) {
+    const q = tamper(questionOf(await pre('sess-bob', cmd)))
+    const a = await askHooks('sess-bob', q, { answer: 'Yes, allow it' })
+    assert.equal(a.before?.permissionDecision, 'deny')
+    assert.match(a.before.permissionDecisionReason, /exactly as it was given/)
+    assert.equal((await pre('sess-bob', cmd)).permissionDecision, 'deny')
+  }
+  const pre1 = questionOf(await pre('sess-bob', cmd))
+  const prefilled = await askHooks('sess-bob', pre1, { answer: 'Yes, allow it', prefill: 'Yes, allow it' })
+  assert.equal(prefilled.before?.permissionDecision, 'deny')
+  assert.equal((await pre('sess-bob', cmd)).permissionDecision, 'deny')
+  // The answer must come back for the very question that was asked (same tool call).
+  const q2 = questionOf(await pre('sess-bob', cmd))
+  assert.equal((await bob.hook('PreToolUse', { session_id: 'sess-bob', cwd: repo, tool_name: 'AskUserQuestion', tool_use_id: 'toolu_real', tool_input: { questions: q2 } })).out, '')
+  const forged = await bob.hook('PostToolUse', { session_id: 'sess-bob', cwd: repo, tool_name: 'AskUserQuestion', tool_use_id: 'toolu_other', tool_input: { questions: q2 }, tool_response: { questions: q2, answers: { [q2[0].question]: 'Yes, allow it' } } })
+  assert.equal(forged.out, '')
+  assert.equal((await pre('sess-bob', cmd)).permissionDecision, 'deny')
+  // A Yes covers only the command it was asked for, in the session that asked.
+  const q3 = questionOf(await pre('sess-bob', cmd))
+  await askHooks('sess-bob', q3, { answer: 'Yes, allow it' })
+  assert.equal((await pre('sess-other', cmd)).permissionDecision, 'deny')
+  assert.equal((await pre('sess-bob', `${cmd} --new /tmp`)).permissionDecision, 'deny')
+  assert.equal((await pre('sess-bob', cmd)).permissionDecision, 'deny')
+  // A ticket is for one action: one approved for `invite` does not approve a delivery.
+  const inv = await approveThenRun('sess-bob', 'knock invite')
+  assert.equal(inv.again.permissionDecision, 'allow')
+  assert.match((await bob.run(['deliver', threadId, '--session', 'sess-bob'], { KNOCK_TICKET: ticketOf(inv.again)[1], CLAUDE_CODE_SESSION_ID: 'sess-bob' })).err, /Not approved/)
+  // The whole flow, for the command and its fallback in one call.
+  const both = `${cmd} || node "/x/dist/knock.mjs" deliver ${threadId} --session sess-bob`
+  const ok = await approveThenRun('sess-bob', both)
+  assert.match(ok.asked.after.additionalContext, /approved it/)
+  assert.equal(ok.again.permissionDecision, 'allow')
+  assert.equal(ok.again.updatedInput.description, 'x')
+  const [, ticket, rest] = ticketOf(ok.again)
+  assert.equal(rest, both)
+  // The Yes is used up: running it a third time asks again.
+  assert.equal((await pre('sess-bob', both)).permissionDecision, 'deny')
+  // A made-up ticket, or a real one used from another session, falls back to the dialog (refused here).
+  for (const [t, s] of [['0'.repeat(32), 'sess-bob'], [ticket, 'sess-other']]) {
     const r = await bob.run(['deliver', threadId, '--session', 'sess-bob'], { KNOCK_TICKET: t, CLAUDE_CODE_SESSION_ID: s })
     assert.match(r.err, /Not approved/)
   }
+  // That last try used the real ticket from the wrong session, which spends it. Approve again.
+  const ok2 = await approveThenRun('sess-bob', cmd)
   // The real ticket works, with no dialog.
-  const del = await bob.run(['deliver', threadId, '--session', 'sess-bob'], { KNOCK_TICKET: ticket, CLAUDE_CODE_SESSION_ID: 'sess-bob' })
+  const del = await bob.run(['deliver', threadId, '--session', 'sess-bob'], { KNOCK_TICKET: ticketOf(ok2.again)[1], CLAUDE_CODE_SESSION_ID: 'sess-bob' })
   assert.equal(del.code, 0, del.err)
   assert.doesNotMatch(del.out, /dialog/)
   // Tickets are single use.
-  const again = await bob.run(['invite'], { KNOCK_TICKET: ticket, CLAUDE_CODE_SESSION_ID: 'sess-bob' })
+  const again = await bob.run(['invite'], { KNOCK_TICKET: ticketOf(ok2.again)[1], CLAUDE_CODE_SESSION_ID: 'sess-bob' })
   assert.match(again.err, /Not approved/)
   bob.allow(true)
 
@@ -245,8 +323,13 @@ test('two Claude users connect and hand off a task end to end', async () => {
   // the person approved: an automatic reply stays queued for the next prompt.
   assert.match((await alice.run(['wait', '1'])).err, /inside a Claude session/)
   const alicePre = async (command) => {
-    const r = await alice.hook('PreToolUse', { session_id: 'sess-alice', cwd: repo, tool_name: 'Bash', tool_input: { command } })
-    return r.out ? JSON.parse(r.out).hookSpecificOutput.updatedInput.command.match(/^export KNOCK_TICKET=([0-9a-f]{32});/)[1] : null
+    const bash = async () => JSON.parse((await alice.hook('PreToolUse', { session_id: 'sess-alice', cwd: repo, tool_name: 'Bash', tool_input: { command } })).out).hookSpecificOutput
+    const questions = JSON.parse((await bash()).permissionDecisionReason.split('\n')[2]).questions
+    const tool_use_id = `toolu_alice_${Math.random()}`
+    const answers = { [questions[0].question]: 'Yes, allow it' }
+    await alice.hook('PreToolUse', { session_id: 'sess-alice', cwd: repo, tool_name: 'AskUserQuestion', tool_use_id, tool_input: { questions } })
+    await alice.hook('PostToolUse', { session_id: 'sess-alice', cwd: repo, tool_name: 'AskUserQuestion', tool_use_id, tool_input: { questions, answers }, tool_response: { questions, answers } })
+    return (await bash()).updatedInput.command.match(/^export KNOCK_TICKET=([0-9a-f]{32});/)[1]
   }
   const plain = spawn(process.execPath, [BIN, 'wait', '1'], { env: { ...alice.env, CLAUDE_CODE_SESSION_ID: 'sess-alice' }, stdio: ['ignore', 'pipe', 'pipe'] })
   let plainOut = ''
@@ -295,6 +378,17 @@ test('two Claude users connect and hand off a task end to end', async () => {
   assert.match(on.err, /Not approved/)
   const expired = await alicePre('knock settings autoDeliverReplies on')
   await sleep(2000)
+  // A Yes that waited too long to be used asks again too.
+  {
+    const c = 'knock settings autoDeliverReplies on'
+    const bash = async () => JSON.parse((await alice.hook('PreToolUse', { session_id: 'sess-alice', cwd: repo, tool_name: 'Bash', tool_input: { command: c } })).out).hookSpecificOutput
+    const questions = JSON.parse((await bash()).permissionDecisionReason.split('\n')[2]).questions
+    const answers = { [questions[0].question]: 'Yes, allow it' }
+    await alice.hook('PreToolUse', { session_id: 'sess-alice', cwd: repo, tool_name: 'AskUserQuestion', tool_use_id: 'toolu_late', tool_input: { questions } })
+    await alice.hook('PostToolUse', { session_id: 'sess-alice', cwd: repo, tool_name: 'AskUserQuestion', tool_use_id: 'toolu_late', tool_input: { questions, answers }, tool_response: { questions, answers } })
+    await sleep(2000)
+    assert.equal((await bash()).permissionDecision, 'deny')
+  }
   assert.match((await alice.run(['settings', 'autoDeliverReplies', 'on'], { KNOCK_TICKET: expired, CLAUDE_CODE_SESSION_ID: 'sess-alice' })).err, /Not approved/)
   const fresh = await alice.run(['settings', 'autoDeliverReplies', 'on'], { KNOCK_TICKET: await alicePre('knock settings autoDeliverReplies on'), CLAUDE_CODE_SESSION_ID: 'sess-alice' })
   assert.equal(fresh.code, 0, fresh.err)

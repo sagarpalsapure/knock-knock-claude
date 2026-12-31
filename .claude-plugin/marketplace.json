@@ -12,7 +12,7 @@
       "name": "knock",
       "source": "./plugin",
       "description": "Hand tasks, context and diffs to a colleague's Claude session on your network. They approve every handoff; replies come back to you.",
-      "version": "0.9.1"
+      "version": "0.10.0"
     }
   ]
 }

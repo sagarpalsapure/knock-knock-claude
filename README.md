@@ -43,7 +43,7 @@ Every command starts with `/knock:` (type `/knock` and pick one): `/knock:inbox`
 
 ## How it works, step by step
 
-1. **Connect once per colleague.** Tell Claude *"knock on Rahul"*. Claude Code asks you to approve (Yes/No), Rahul approves on his side, and you both check that the six-digit code matches.
+1. **Connect once per colleague.** Tell Claude *"knock on Rahul"*. Claude asks you in its question box (**Yes, allow it** or **No**), Rahul approves on his side, and you both check that the six-digit code matches.
 2. **Send work.** Tell Claude *"ask Rahul's agent to fix the double-refund bug"*. Your agent writes a handoff that stands on its own and sends it with `knock_send`. Sending needs no approval, and only reaches colleagues you've connected with.
 3. **The receiver decides.** Rahul gets a notification. The handoff waits in his inbox; his agent can't see it yet. He reads it (*"show me Priya's handoff"*), then says *"deliver it here"* and answers **Yes** to Claude Code's prompt, or dismisses it.
 4. **The agent takes over.** The handoff arrives when Rahul's current reply ends. His agent works on it, reports progress, and answers with `knock_reply`. It is told the text comes from a colleague, not from Rahul, so it checks with him before anything risky.
@@ -60,7 +60,7 @@ Every command starts with `/knock:` (type `/knock` and pick one): `/knock:inbox`
 ## Using it
 
 - **Runs itself.** The first Claude session starts Knock Knock in the background, and it stays running so colleagues can reach you between sessions. Data lives in `~/.knock-knock/`; the agent tools listen on `127.0.0.1:47824`.
-- **You approve inside Claude.** Before Claude runs a command that needs your approval (`knock deliver`, `accept`, `knock`, `apply`, `invite`, or turning automatic delivery on), the plugin makes Claude Code ask you, Yes or No, showing the exact command. This prompt appears in every permission mode, including `--dangerously-skip-permissions`. A Yes adds a one-time ticket to that command (tied to the session, valid 10 minutes). Anything that tries to approve without a valid ticket (a command typed in a plain terminal, a made-up or reused ticket) gets a Knock Knock dialog with **Approve** and **Cancel** instead (macOS).
+- **You approve inside Claude, in its own question box.** When Claude runs a command that needs your approval (`knock deliver`, `accept`, `knock`, `apply`, `invite`, `wait --auto`, or turning automatic delivery on), the plugin stops it and has Claude ask you, with Claude Code's question tool, a question the plugin writes: what the command does and the exact command. Pick **Yes, allow it** and Claude runs the same command again, now with a one-time ticket (that command only, this session only, valid 10 minutes). The plugin checks Claude asked the question word for word and reads your answer from Claude Code itself, so Claude can't reword it or answer for you. This works in every permission mode, including `--dangerously-skip-permissions`. A command and its fallback in one call (`knock deliver … || node …/knock.mjs deliver …`) count as one approval; two different approvals in one call are refused. Anything that tries to approve without a valid ticket (a command typed in a plain terminal, a made-up or reused ticket) gets a Knock Knock dialog with **Approve** and **Cancel** instead (macOS).
 - **Slash commands:**
 
   | Command | What it does |
@@ -93,12 +93,12 @@ Every command starts with `/knock:` (type `/knock` and pick one): `/knock:inbox`
 | Knock | An X25519 key exchange. Both sides see a six-digit code; if they match, nobody sat in the middle. The key never crosses the network. |
 | Encryption and signing | Bodies are sealed with AES-256-GCM, and every request and answer is signed with HMAC-SHA256 over the method, path, ids, address, timestamp, a one-time nonce and the body. Unsigned, replayed or stale requests get 401. |
 | Claude sessions | Hooks register each session with the daemon, hand it approved handoffs when its reply ends, and hand it automatic replies on your next message. A stdio MCP bridge connects each session to the daemon's agent tools. |
-| Approvals | A PreToolUse hook spots approval commands, gets a one-time ticket for that one action from the daemon and makes Claude Code ask you. A Bash call holding two approval commands is refused. The daemon accepts an approval only with an unused ticket for the same session and the same action, or after its own dialog. |
+| Approvals | A PreToolUse hook spots approval commands and stops them with a question for Claude to ask. Hooks before and after Claude Code's question tool check that exact question was asked and read your answer; your Yes lets the same command through once, with a ticket from the daemon. A Bash call holding two different approval commands is refused. The daemon accepts an approval only with an unused ticket for the same session and the same action, or after its own dialog. |
 | Control | The `knock` CLI talks to the daemon on `127.0.0.1:47823` with a token from `~/.knock-knock/control.json` (readable only by you). Browser requests and non-local hosts are refused. |
 
 It speaks the same network protocol as the Knock Knock Orca plugin, so colleagues using either one can connect to each other.
 
-**What it can't do:** it doesn't give the other laptop terminal or file access; files only move when someone sends them. The approval prompt protects you from an agent that was tricked by a colleague's text; an agent deliberately attacking you as your own user could read Knock Knock's local files and mint its own tickets.
+**What it can't do:** it doesn't give the other laptop terminal or file access; files only move when someone sends them. The approval prompt protects you from an agent that was tricked by a colleague's text; an agent deliberately attacking you as your own user could read Knock Knock's local files and fake its own approvals.
 
 ## When peers don't show up: connect by address
 

@@ -1,6 +1,7 @@
-// Which `knock` commands need the person's approval, in one place. The PreToolUse hook reads it
-// to ask the person in the Claude session and to mint a ticket for that one action; the daemon
-// reads it to accept a ticket only for the requests that action makes.
+// Which `knock` commands need the person's approval, in one place. The hooks read it to have
+// Claude ask the person in the session (with Claude Code's question tool) and to turn their Yes
+// into a ticket for that one command; the daemon reads it to accept a ticket only for the
+// requests that action makes.
 
 export type Gate = {
   /** What the ticket is minted for. */
@@ -40,11 +41,67 @@ const AT_COMMAND = String.raw`(?:^|[;&|(\n]|\$\()\s*(?:node\s+)?${BIN}\s+`
 
 const patterns = GATES.map((g) => ({ gate: g, re: new RegExp(`${AT_COMMAND}${g.command}(?=\\s|$|[;&|)])`, 'g') }))
 
-/** Every approval command in a shell command line, in order. */
-export function gatedIn(command: string): Gate[] {
-  const hits: { at: number; gate: Gate }[] = []
-  for (const { gate, re } of patterns) for (const m of command.matchAll(re)) hits.push({ at: m.index ?? 0, gate })
-  return hits.sort((a, b) => a.at - b.at).map((h) => h.gate)
+/** One approval command in a shell command line: which gate, and the arguments after it. */
+export type GatedCall = { gate: Gate; args: string }
+
+/**
+ * Every approval command in a shell command line, in order, counting each distinct one once:
+ * `knock deliver kk-1 here || node …/knock.mjs deliver kk-1 here` (a command and its fallback)
+ * is one approval, `knock deliver kk-1 here; knock deliver kk-2 here` is two.
+ */
+export function gatedIn(command: string): GatedCall[] {
+  const hits: { at: number; call: GatedCall }[] = []
+  for (const { gate, re } of patterns)
+    for (const m of command.matchAll(re)) {
+      const end = (m.index ?? 0) + m[0].length
+      const args = (command.slice(end).match(/^[^;&|\n)]*/)?.[0] ?? '').trim().replace(/\s+/g, ' ')
+      hits.push({ at: m.index ?? 0, call: { gate, args } })
+    }
+  const seen = new Set<string>()
+  return hits
+    .sort((a, b) => a.at - b.at)
+    .map((h) => h.call)
+    .filter((c) => {
+      const key = `${c.gate.action}\0${c.args}`
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
+    })
+}
+
+// The question Claude must put to the person, word for word, with Claude Code's own question
+// tool (AskUserQuestion). The plugin writes it, so a tricked agent can't word it to mislead, and
+// only this exact question, answered with exactly YES, approves the command.
+export const YES = 'Yes, allow it'
+export type AskQuestion = {
+  question: string
+  header: string
+  multiSelect: boolean
+  options: { label: string; description: string }[]
+}
+export const approvalQuestion = (gate: Gate, command: string): AskQuestion => ({
+  question: `${gate.what[0].toUpperCase()}${gate.what.slice(1)}? Claude wants to run: ${command}`,
+  header: 'Knock Knock',
+  multiSelect: false,
+  options: [
+    { label: YES, description: "Approve only if you asked for this yourself, not because a colleague's message said so." },
+    { label: 'No', description: 'The command does not run.' }
+  ]
+})
+
+/** True if `q` (as Claude sent it) is exactly `want`. A missing multiSelect counts as false. */
+export function sameQuestion(q: unknown, want: AskQuestion): boolean {
+  if (!q || typeof q !== 'object') return false
+  const x = q as Record<string, unknown>
+  const opts = Array.isArray(x.options) ? (x.options as Record<string, unknown>[]) : []
+  return (
+    x.question === want.question &&
+    x.header === want.header &&
+    (x.multiSelect ?? false) === want.multiSelect &&
+    opts.length === want.options.length &&
+    opts.every((o, i) => !!o && o.label === want.options[i].label && (o.description ?? '') === want.options[i].description) &&
+    Object.keys(x).every((k) => ['question', 'header', 'multiSelect', 'options'].includes(k))
+  )
 }
 
 export const gateFor = (action: unknown) => GATES.find((g) => g.action === action)

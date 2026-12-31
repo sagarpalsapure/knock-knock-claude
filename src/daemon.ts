@@ -7,7 +7,7 @@ import { rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import activate from '../core/worker'
 import { useAgentBackend } from '../core/agents'
-import { gateFor } from './approvals'
+import { approvalQuestion as approvalQuestionFor, type AskQuestion, gateFor, sameQuestion, YES } from './approvals'
 import { AUTO_WAKES, approvedDelivery, ClaudeSessions } from './claude-agents'
 import { confirmWithPerson, createHost, knockHome, notifyDesktop } from './host'
 import { CONTROL_PORT, mcpPort as standaloneMcpPort, probeMcp, VERSION } from './client'
@@ -106,12 +106,22 @@ export async function runDaemon(): Promise<void> {
         return null
     }
   }
-  // Approval tickets: the PreToolUse hook mints one for a `knock` command that needs approval
-  // and makes Claude Code ask the person, in the session, before the command runs. A ticket is
-  // for one action (src/approvals.ts) in one session, used once; a request that carries a valid
-  // ticket for it skips the dialog, and anything else still gets the dialog.
+  // Approving inside a Claude session, in three steps, all through the plugin's hooks:
+  //   1. Claude runs a `knock` command that needs approval. The Bash hook stops it and hands
+  //      Claude the exact question to ask (approval.check → a pending ask).
+  //   2. Claude asks it with Claude Code's question tool. The hook before that tool checks the
+  //      question is word for word ours and carries no pre-filled answer (approval.asked); the
+  //      hook after it reads the person's own answer (approval.answered → a grant).
+  //   3. Claude runs the same command again. The Bash hook trades the grant for a ticket
+  //      (approval.check), which the CLI hands back with its request.
+  // A ticket is for one action (src/approvals.ts) in one session, used once; a request that
+  // carries a valid ticket for it skips the dialog, and anything else still gets the dialog.
   const TICKET_MS = Number(process.env.KNOCK_TICKET_MS) || 10 * 60_000
   const tickets = new Map<string, { sessionId: string; action: string; at: number }>()
+  type Pending = { action: string; command: string; question: AskQuestion; toolUseId?: string; at: number }
+  const asks = new Map<string, Pending>() // by session: the one question waiting to be asked/answered
+  const grants = new Map<string, { action: string; command: string; at: number }>() // by session
+  const fresh = (at: number) => Date.now() - at < TICKET_MS
   const useTicket = (p: Record<string, unknown>, request: string): boolean => {
     const id = typeof p.ticket === 'string' ? p.ticket : ''
     const t = id ? tickets.get(id) : undefined
@@ -142,16 +152,52 @@ export async function runDaemon(): Promise<void> {
       return host.getSettings()
     },
     events: (p) => host.events(Number(p.since ?? 0)),
-    'ticket.create': (p) => {
-      const now = Date.now()
+    // Step 1 and 3: the Bash hook, for a command that needs approval.
+    'approval.check': (p) => {
       const sessionId = String(p.sessionId ?? '')
-      if (!gateFor(p.action)) throw new Error('Unknown approval action.')
-      // One open ticket per session: a ticket left over from a command that never used it
-      // (the person said No, or the command failed early) is dropped when the next one is minted.
-      for (const [id, t] of tickets) if (now - t.at >= TICKET_MS || t.sessionId === sessionId) tickets.delete(id)
-      const id = randomBytes(16).toString('hex')
-      tickets.set(id, { sessionId, action: String(p.action), at: now })
-      return { ticket: id }
+      const command = String(p.command ?? '')
+      const gate = gateFor(p.action)
+      if (!sessionId || !gate) throw new Error('Unknown approval action.')
+      const g = grants.get(sessionId)
+      if (g && g.action === gate.action && g.command === command && fresh(g.at)) {
+        grants.delete(sessionId)
+        // One open ticket per session: an unused older one is dropped.
+        const now = Date.now()
+        for (const [id, t] of tickets) if (now - t.at >= TICKET_MS || t.sessionId === sessionId) tickets.delete(id)
+        const id = randomBytes(16).toString('hex')
+        tickets.set(id, { sessionId, action: gate.action, at: now })
+        return { ticket: id }
+      }
+      // Anything else (no Yes yet, or a different command) starts over with a new question.
+      grants.delete(sessionId)
+      const question = approvalQuestionFor(gate, command)
+      asks.set(sessionId, { action: gate.action, command, question, at: Date.now() })
+      return { question }
+    },
+    // Step 2, before the question shows: is it our question, asked exactly as given?
+    'approval.asked': (p) => {
+      const sessionId = String(p.sessionId ?? '')
+      const a = asks.get(sessionId)
+      const questions = Array.isArray(p.questions) ? (p.questions as Record<string, unknown>[]) : []
+      // Ours, even reworded: our header, or the command it is about.
+      const mine = (q: Record<string, unknown>) =>
+        !!q && (q.question === a?.question.question || q.header === a?.question.header || (typeof q.question === 'string' && !!a && q.question.includes(a.command)))
+      if (!a || !fresh(a.at) || !questions.some(mine)) return { ours: false }
+      const exact = questions.length === 1 && sameQuestion(questions[0], a.question) && !p.prefilled && typeof p.toolUseId === 'string'
+      if (exact) a.toolUseId = String(p.toolUseId)
+      else asks.delete(sessionId)
+      return { ours: true, ok: exact }
+    },
+    // Step 2, after the person answered: only their exact Yes to that very question counts.
+    'approval.answered': (p) => {
+      const sessionId = String(p.sessionId ?? '')
+      const a = asks.get(sessionId)
+      if (!a || !a.toolUseId || a.toolUseId !== p.toolUseId) return { ours: false }
+      asks.delete(sessionId)
+      const answers = (p.answers ?? {}) as Record<string, unknown>
+      const yes = fresh(a.at) && answers[a.question.question] === YES
+      if (yes) grants.set(sessionId, { action: a.action, command: a.command, at: Date.now() })
+      return { ours: true, approved: yes }
     },
     'session.stayReachable': async (p) => {
       const sessionId = String(p.sessionId ?? '')

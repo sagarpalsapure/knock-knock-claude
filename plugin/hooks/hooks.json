@@ -1,5 +1,5 @@
 {
-  "description": "Knock Knock: track open Claude sessions, hand them the handoffs their person approved, and ask the person in the session before any approval.",
+  "description": "Knock Knock: track open Claude sessions, hand them the handoffs their person approved, and have Claude ask the person (with Claude Code's question tool) before any approval.",
   "hooks": {
     "SessionStart": [
       {
@@ -47,11 +47,23 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Bash",
+        "matcher": "Bash|AskUserQuestion",
         "hooks": [
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/knock.mjs\" hook PreToolUse",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "AskUserQuestion",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/knock.mjs\" hook PostToolUse",
             "timeout": 10
           }
         ]
