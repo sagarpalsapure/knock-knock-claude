@@ -15,7 +15,7 @@ var init_plugin = __esm({
   "plugin/.claude-plugin/plugin.json"() {
     plugin_default = {
       name: "knock",
-      version: "0.9.0",
+      version: "0.9.1",
       description: "Hand tasks, context, questions and diffs from your Claude session to a colleague's Claude session on the same network. They approve every handoff; replies and progress come back to you. Peer to peer and end-to-end encrypted, no cloud.",
       author: {
         name: "Sagar Palsapure",
@@ -3027,6 +3027,7 @@ var init_lan = __esm({
       }
       async start() {
         await this.startHttp();
+        if (process.env.KNOCK_NO_BEACONS === "1") return;
         await this.startUdp();
         this.beacon(true);
         this.timer = setInterval(() => this.beacon(false), BEACON_MS);
@@ -4177,6 +4178,23 @@ function activate(host) {
       }).catch(() => {
       });
     }
+    const pinging = /* @__PURE__ */ new Set();
+    const keepalive = setInterval(() => {
+      if (!node.port) return;
+      for (const l of Object.values(links)) {
+        if (l.state !== "connected" || !l.key || pinging.has(l.peerId)) continue;
+        const p = peers.get(l.peerId);
+        if (p && Date.now() - p.lastSeen < KEEPALIVE_MS) continue;
+        pinging.add(l.peerId);
+        void signedPost(l.ip, l.port, "/verify", { ping: true, v: PROTOCOL }, signer(l), 3e3).then((res) => {
+          if (res.id !== l.peerId) return;
+          raiseProtocol(l.peerId, res.v);
+          proven(l.peerId, l.ip, l.port, typeof res.name === "string" ? res.name.slice(0, 80) : void 0);
+        }).catch(() => {
+        }).finally(() => pinging.delete(l.peerId));
+      }
+    }, KEEPALIVE_MS);
+    cleanups.add(() => clearInterval(keepalive));
     const sweep = setInterval(() => {
       let dirty = false;
       for (const p of peers.values()) {
@@ -4194,7 +4212,7 @@ function activate(host) {
     });
   })();
 }
-var MAX_MESSAGES, MAX_TEXT4, STATUS_ID, VERIFY_EVERY_MS, OUTBOX_RETRY_MS, REACTIONS, cleanups;
+var MAX_MESSAGES, MAX_TEXT4, STATUS_ID, VERIFY_EVERY_MS, OUTBOX_RETRY_MS, KEEPALIVE_MS, REACTIONS, cleanups;
 var init_worker = __esm({
   "core/worker.ts"() {
     "use strict";
@@ -4213,6 +4231,7 @@ var init_worker = __esm({
     STATUS_ID = "knock-knock-status";
     VERIFY_EVERY_MS = 15e3;
     OUTBOX_RETRY_MS = 3e4;
+    KEEPALIVE_MS = 4e3;
     REACTIONS = ["\u{1F44D}", "\u2705", "\u{1F440}", "\u2764\uFE0F", "\u{1F602}", "\u{1F389}", "\u{1F64F}"];
     cleanups = /* @__PURE__ */ new Set();
   }

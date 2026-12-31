@@ -66,6 +66,14 @@ const MAX_TEXT = 8000
 const STATUS_ID = 'knock-knock-status'
 const VERIFY_EVERY_MS = 15000
 const OUTBOX_RETRY_MS = 30000
+/**
+ * Many office Wi-Fi networks drop UDP broadcasts between laptops but pass direct HTTP, so
+ * beacons alone would show a connected colleague as offline while messages still arrive.
+ * Every KEEPALIVE_MS we ping each connected colleague we have not heard from recently, at the
+ * address they proved. The ping is signed both ways, so it is real evidence, and the receiving
+ * side marks us online too (connectedOnly → proven).
+ */
+const KEEPALIVE_MS = 4000
 /** Quick reactions on messages and handoff cards. */
 export const REACTIONS = ['👍', '✅', '👀', '❤️', '😂', '🎉', '🙏']
 /** Everything to stop on deactivate (tests run two workers in one process). */
@@ -1210,7 +1218,28 @@ export default function activate(host: HostApi): void {
         })
         .catch(() => {})
     }
-    // Mark peers offline when their beacons stop.
+    // Keep connected colleagues online even when broadcasts don't get through (see KEEPALIVE_MS).
+    const pinging = new Set<string>()
+    const keepalive = setInterval(() => {
+      if (!node.port) return
+      for (const l of Object.values(links)) {
+        if (l.state !== 'connected' || !l.key || pinging.has(l.peerId)) continue
+        const p = peers.get(l.peerId)
+        // Heard from them lately (beacon or signed traffic): no need to ask.
+        if (p && Date.now() - p.lastSeen < KEEPALIVE_MS) continue
+        pinging.add(l.peerId)
+        void signedPost(l.ip, l.port, '/verify', { ping: true, v: PROTOCOL }, signer(l), 3000)
+          .then((res) => {
+            if (res.id !== l.peerId) return
+            raiseProtocol(l.peerId, res.v)
+            proven(l.peerId, l.ip, l.port, typeof res.name === 'string' ? res.name.slice(0, 80) : undefined)
+          })
+          .catch(() => {})
+          .finally(() => pinging.delete(l.peerId))
+      }
+    }, KEEPALIVE_MS)
+    cleanups.add(() => clearInterval(keepalive))
+    // Mark peers offline when neither beacons nor signed traffic have been seen for PEER_TTL_MS.
     const sweep = setInterval(() => {
       let dirty = false
       for (const p of peers.values()) {

@@ -284,6 +284,8 @@ export class LanNode {
 
   async start(): Promise<void> {
     await this.startHttp()
+    // Tests only: behave like a Wi-Fi network that drops broadcasts (no discovery at all).
+    if (process.env.KNOCK_NO_BEACONS === '1') return
     await this.startUdp()
     this.beacon(true)
     this.timer = setInterval(() => this.beacon(false), BEACON_MS)

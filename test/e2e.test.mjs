@@ -336,3 +336,33 @@ test('knock shortcut adds a short /knock and never touches a file it did not wri
     rmSync(cfg, { recursive: true, force: true })
   }
 })
+
+test('connected colleagues stay online when the network drops broadcasts', async () => {
+  // No beacons on either side: they can only meet through an invite address, and only the
+  // signed keepalive can keep them online after the connection's own proof ages out.
+  const carol = person('carol', 47903, 47913, { KNOCK_NO_BEACONS: '1' })
+  const dave = person('dave', 47904, 47914, { KNOCK_NO_BEACONS: '1' })
+  people.push(carol, dave)
+  for (const p of [carol, dave]) {
+    p.allow(true)
+    p.start()
+  }
+  await until('daemons up', async () => (await carol.run(['status'])).out.includes('pid') && (await dave.run(['status'])).out.includes('pid'))
+  assert.equal((await carol.run(['name', 'Carol Test'])).code, 0)
+  assert.equal((await dave.run(['name', 'Dave Test'])).code, 0)
+  assert.doesNotMatch((await carol.run(['peers'])).out, /Dave Test/)
+
+  const inv = await carol.run(['invite'])
+  assert.equal(inv.code, 0, inv.err)
+  const code = inv.out.match(/knock knock (\S+)/)[1]
+  const knock = await dave.run(['knock', code])
+  assert.equal(knock.code, 0, knock.err)
+  const online = (p, name) => async () => new RegExp(`${name}\\s+\\[online\\]`).test((await p.run(['peers'])).out)
+  await until('carol sees dave online', online(carol, 'Dave Test'))
+  await until('dave sees carol online', online(dave, 'Carol Test'))
+
+  // Well past PEER_TTL_MS (10 s): without the keepalive both would have gone offline by now.
+  await sleep(14000)
+  assert.ok(await online(carol, 'Dave Test')(), 'carol still sees dave online')
+  assert.ok(await online(dave, 'Carol Test')(), 'dave still sees carol online')
+})
