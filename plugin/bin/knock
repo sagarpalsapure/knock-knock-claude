@@ -1,0 +1,3 @@
+#!/bin/sh
+# Knock Knock CLI: the plugin's SessionStart hook puts this folder on each Claude session's PATH.
+exec node "$(dirname "$0")/../dist/knock.mjs" "$@"

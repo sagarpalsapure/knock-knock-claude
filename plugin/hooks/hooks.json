@@ -1,0 +1,9 @@
+{
+  "description": "Knock Knock: track open Claude sessions and hand them the handoffs their person approved.",
+  "hooks": {
+    "SessionStart": [{ "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/knock.mjs\" hook SessionStart", "timeout": 15 }] }],
+    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/knock.mjs\" hook UserPromptSubmit", "timeout": 10 }] }],
+    "Stop": [{ "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/knock.mjs\" hook Stop", "timeout": 10 }] }],
+    "SessionEnd": [{ "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/knock.mjs\" hook SessionEnd", "timeout": 10 }] }]
+  }
+}

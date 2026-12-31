@@ -1,0 +1,17 @@
+{
+  "name": "knock-knock-claude",
+  "version": "0.7.0",
+  "private": true,
+  "type": "module",
+  "description": "Knock Knock for Claude Code: hand work to a colleague's Claude agent on your office network, with your approval.",
+  "scripts": {
+    "typecheck": "tsc -p . --noEmit",
+    "build": "esbuild src/cli.ts --bundle --platform=node --format=esm --target=node20 --outfile=plugin/dist/knock.mjs --banner:js=\"#!/usr/bin/env node\" --log-level=warning",
+    "test": "npm run build && node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "esbuild": "^0.25.12",
+    "typescript": "^5.7.0"
+  }
+}

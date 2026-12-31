@@ -1,0 +1,13 @@
+{
+  "name": "knock-knock",
+  "owner": { "name": "Sagar Palsapure", "url": "https://github.com/sagarpalsapure" },
+  "metadata": { "description": "Knock Knock: hand work between teammates' Claude agents." },
+  "plugins": [
+    {
+      "name": "knock-knock",
+      "source": "./plugin",
+      "description": "Hand tasks, context and diffs to a colleague's Claude session on your network. They approve every handoff; replies come back to you.",
+      "version": "0.7.0"
+    }
+  ]
+}
