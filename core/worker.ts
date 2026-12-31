@@ -239,7 +239,7 @@ export default function activate(host: HostApi): void {
           tone: presence?.focused() ? 'neutral' : attention ? 'accent' : nearby ? 'success' : 'neutral',
           tooltip: node.error
             ? node.error
-            : `${nearby} nearby · ${incoming} knock(s) · ${unread} unread · ${handoffsPending} handoff(s) waiting. Run /knock-knock:knock to see them.`
+            : `${nearby} nearby · ${incoming} knock(s) · ${unread} unread · ${handoffsPending} handoff(s) waiting. Run /knock:inbox to see them.`
         })
         .catch(() => {})
     }
@@ -1144,7 +1144,7 @@ export default function activate(host: HostApi): void {
     const lines = [
       `You are "${s.me.name}" on ${s.me.ips.join(', ') || 'no network'}:${s.me.port ?? '-'}`,
       nearby.length ? `Nearby: ${nearby.map((p) => p.name).join(', ')}` : 'Nobody else seen on this network yet.',
-      'Run /knock-knock:knock peers to see who is nearby and connect.'
+      'Run /knock:peers to see who is nearby and connect.'
     ]
     return lines.join('\n')
   })

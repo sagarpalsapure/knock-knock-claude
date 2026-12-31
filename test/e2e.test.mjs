@@ -170,7 +170,8 @@ test('two Claude users connect and hand off a task end to end', async () => {
     assert.equal(h?.permissionDecision, 'ask', c)
     assert.match(h.permissionDecisionReason, why, c)
   }
-  for (const c of ['knock invite cancel', 'knock settings dailyDigest on', 'knock settings autoDeliverReplies off', 'knock wait', 'knock wait 5', 'knock decline Asha'])
+  // Markdown in a script or heredoc (`knock deliver` in backticks) is text, not a command.
+  for (const c of ["cat > notes.md <<'EOF'\nRun `knock deliver <id>` and `knock accept <name>`.\nEOF", 'knock invite cancel','knock settings dailyDigest on', 'knock settings autoDeliverReplies off', 'knock wait', 'knock wait 5', 'knock decline Asha'])
     assert.equal(await pre('sess-bob', c), null, c)
   // Two approval commands in one call are refused: one Yes covers exactly one action.
   const two = await pre('sess-bob', 'knock accept Alice && knock deliver kk-1 here')

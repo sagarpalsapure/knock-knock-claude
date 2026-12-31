@@ -1,8 +1,11 @@
 {
   "mcpServers": {
-    "knock-knock": {
+    "peers": {
       "command": "node",
-      "args": ["${CLAUDE_PLUGIN_ROOT}/dist/knock.mjs", "mcp"]
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/dist/knock.mjs",
+        "mcp"
+      ]
     }
   }
 }

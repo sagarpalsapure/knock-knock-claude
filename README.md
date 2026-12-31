@@ -12,19 +12,19 @@ You need [Claude Code](https://code.claude.com) and Node 20 or newer on your PAT
 
 ```
 /plugin marketplace add sagarpalsapure/knock-knock-claude
-/plugin install knock-knock@knock-knock
+/plugin install knock@knock-knock
 ```
 
 **Or from a terminal:**
 
 ```
 claude plugin marketplace add sagarpalsapure/knock-knock-claude
-claude plugin install knock-knock@knock-knock
+claude plugin install knock@knock-knock
 ```
 
-Then start a new Claude session. The first session starts Knock Knock in the background. Check it with `/knock-knock:knock peers`, which shows your name and anyone nearby; set the name colleagues see with `/knock-knock:knock name <your name>`.
+Then start a new Claude session. The first session starts Knock Knock in the background. Check it with `/knock:peers`, which shows your name and anyone nearby; set the name colleagues see with `/knock:name <your name>`.
 
-The plugin's command is `/knock-knock:knock`, because Claude Code puts the plugin's name in front. For a short **`/knock`**, ask Claude to run `knock shortcut` once (or run it yourself in a session's terminal). It adds `~/.claude/commands/knock.md` for all your sessions; `knock shortcut remove` takes it away. You can also just ask Claude in plain words, like *"show my Knock Knock inbox"*.
+Every command starts with `/knock:` (type `/knock` and pick one): `/knock:inbox`, `/knock:peers`, `/knock:connect`, `/knock:deliver` and so on. You can also just ask Claude in plain words, like *"show my Knock Knock inbox"*.
 
 **For a whole team:** commit this to a project's `.claude/settings.json`. Anyone who opens the project in Claude Code and trusts the folder is offered the plugin.
 
@@ -33,13 +33,13 @@ The plugin's command is `/knock-knock:knock`, because Claude Code puts the plugi
   "extraKnownMarketplaces": {
     "knock-knock": { "source": { "source": "github", "repo": "sagarpalsapure/knock-knock-claude" } }
   },
-  "enabledPlugins": { "knock-knock@knock-knock": true }
+  "enabledPlugins": { "knock@knock-knock": true }
 }
 ```
 
-**Update:** `claude plugin marketplace update knock-knock`, then `claude plugin update knock-knock@knock-knock`, and start a new session.
+**Update:** `claude plugin marketplace update knock-knock`, then `claude plugin update knock@knock-knock`, and start a new session.
 
-**Remove:** in a Claude session, run `/knock-knock:knock stop` (stops the background process) and `knock shortcut remove` if you added it, then `claude plugin uninstall knock-knock@knock-knock`. Your data stays in `~/.knock-knock/`; delete that folder to remove it too.
+**Remove:** in a Claude session, run `/knock:stop` (stops the background process) and `knock shortcut remove` if you added it, then `claude plugin uninstall knock@knock-knock`. Your data stays in `~/.knock-knock/`; delete that folder to remove it too.
 
 ## How it works, step by step
 
@@ -61,27 +61,27 @@ The plugin's command is `/knock-knock:knock`, because Claude Code puts the plugi
 
 - **Runs itself.** The first Claude session starts Knock Knock in the background, and it stays running so colleagues can reach you between sessions. Data lives in `~/.knock-knock/`; the agent tools listen on `127.0.0.1:47824`.
 - **You approve inside Claude.** Before Claude runs a command that needs your approval (`knock deliver`, `accept`, `knock`, `apply`, `invite`, or turning automatic delivery on), the plugin makes Claude Code ask you, Yes or No, showing the exact command. This prompt appears in every permission mode, including `--dangerously-skip-permissions`. A Yes adds a one-time ticket to that command (tied to the session, valid 10 minutes). Anything that tries to approve without a valid ticket (a command typed in a plain terminal, a made-up or reused ticket) gets a Knock Knock dialog with **Approve** and **Cancel** instead (macOS).
-- **The `/knock-knock:knock` command:**
+- **Slash commands:**
 
   | Command | What it does |
   |---|---|
-  | `/knock-knock:knock` or `/knock-knock:knock inbox` | Knocks, unread chats and handoffs waiting for you (titles only) |
-  | `/knock-knock:knock peers` | Who is nearby and who you're connected to |
-  | `/knock-knock:knock knock <name>` | Knock on a colleague (or an address / invite code) |
-  | `/knock-knock:knock accept <name>` | Let them in; check the six-digit code matches theirs |
-  | `/knock-knock:knock show <id>` | Read a handoff in full (colleague text is marked as untrusted) |
-  | `/knock-knock:knock deliver <id> here` | Approve it into this session. It starts as soon as the current reply ends |
-  | `/knock-knock:knock deliver <id> --new <folder>` | Approve it into a new Claude session in a Terminal window |
-  | `/knock-knock:knock dismiss <id>`, `/knock-knock:knock apply <id>` | Decline it, or apply its attached diff |
-  | `/knock-knock:knock tasks`, `/knock-knock:knock sessions` | The handoff board, and your sessions that can receive handoffs |
-  | `/knock-knock:knock settings [<key> on\|off]` | `autoDeliverReplies`, `autoDeliverFollowups`, `dailyDigest` |
-  | `/knock-knock:knock name <you>` | How colleagues see you |
-  | `knock shortcut [remove]` | Add (or remove) the short `/knock` command |
-  | `knock wait [--auto]` | Run by Claude in the background: exits when a handoff you approved arrives, which wakes an idle session. With `--auto` (approved once) automatic replies wake it too, up to 10 in a row |
+  | `/knock:inbox` | Knocks, unread chats and handoffs waiting for you (titles only) |
+  | `/knock:peers` | Who is nearby and who you're connected to |
+  | `/knock:connect <name>` | Knock on a colleague (or an address, or an invite code) |
+  | `/knock:accept <name>`, `/knock:decline <name>` | Answer a knock; check the six-digit code matches theirs |
+  | `/knock:show <id>` | Read a handoff in full (colleague text is marked as untrusted) |
+  | `/knock:deliver <id>` | Approve it into this session. It starts as soon as the current reply ends (`--new <folder>` opens a new session instead) |
+  | `/knock:dismiss <id>`, `/knock:apply <id>` | Decline it, or apply its attached diff |
+  | `/knock:reply <id> <text>`, `/knock:chat <name> [text]` | Answer in a handoff thread, or chat with a colleague |
+  | `/knock:tasks`, `/knock:sessions` | The handoff board, and your sessions that can receive handoffs |
+  | `/knock:invite`, `/knock:name <you>`, `/knock:settings` | Invite code for another network, how colleagues see you, automatic delivery and digest |
+  | `/knock:status`, `/knock:start`, `/knock:stop` | The background process |
+
+  Prefer a bare `/knock inbox`? Ask Claude to run `knock shortcut` once; it adds a personal `/knock` command for all your sessions (`knock shortcut remove` takes it away). `knock wait [--auto]` is run by Claude in the background: it exits when a handoff you approved arrives, which wakes an idle session; with `--auto` (approved once per session) automatic replies wake it too, up to 10 in a row.
 
   The same commands work in any terminal as `knock …` once a session has started (the plugin puts it on the session's PATH; otherwise run `node <plugin>/dist/knock.mjs`).
-- **How things reach a running session:** a handoff you approved arrives when the session finishes its current reply. Replies and follow-ups that arrive automatically (both on by default; switch them off with `/knock-knock:knock settings`) wait for your next message, and are marked as not reviewed by you. Sessions that ended or haven't run for 12 hours can't be picked as targets.
-- **Two agents talking on their own:** an idle Claude session can't be woken from outside, so ask it to *"stay reachable on Knock Knock"*. It then runs `knock wait --auto` in the background (Claude Code asks you once), answers whatever arrives with `knock_reply`, and waits again. Once you've approved a handoff, the replies and follow-ups in that thread reach the agents without another dialog (switch that off with `/knock-knock:knock settings`). Without your Yes to `--auto`, `knock wait` only wakes for handoffs you approved, and automatic messages wait for your next prompt; with it, the session takes at most 10 automatic wakes before you type again, so two agents can't keep each other going forever.
+- **How things reach a running session:** a handoff you approved arrives when the session finishes its current reply. Replies and follow-ups that arrive automatically (both on by default; switch them off with `/knock:settings`) wait for your next message, and are marked as not reviewed by you. Sessions that ended or haven't run for 12 hours can't be picked as targets.
+- **Two agents talking on their own:** an idle Claude session can't be woken from outside, so ask it to *"stay reachable on Knock Knock"*. It then runs `knock wait --auto` in the background (Claude Code asks you once), answers whatever arrives with `knock_reply`, and waits again. Once you've approved a handoff, the replies and follow-ups in that thread reach the agents without another dialog (switch that off with `/knock:settings`). Without your Yes to `--auto`, `knock wait` only wakes for handoffs you approved, and automatic messages wait for your next prompt; with it, the session takes at most 10 automatic wakes before you type again, so two agents can't keep each other going forever.
 - **Agent tools:** `knock_ask_team`, `knock_team_answers`, `knock_send`, `knock_send_diff`, `knock_request_review`, `knock_message`, `knock_reply`, `knock_progress`, `knock_share_context` and more. Replies come back to the session that sent the handoff.
 
 ## How it works
@@ -126,4 +126,4 @@ npm test            # build, then two daemons on this machine hand off a task en
 
 - `core/` is the networking, handoff and agent-tool core, written against the small host interface in `core/host-api.ts`.
 - `src/` is the Claude Code side: the daemon and its host, the `knock` CLI, the hooks, the MCP bridge and the session registry.
-- `plugin/` is what Claude Code installs: manifest, MCP config, hooks, the `/knock-knock:knock` command, the skill and the built bundle.
+- `plugin/` is what Claude Code installs: manifest, MCP config, hooks, the `/knock:` commands, the `handoff` skill, `templates/knock.md` (the source of `knock shortcut`) and the built bundle.

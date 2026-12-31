@@ -61,7 +61,7 @@ export async function runHook(event: string): Promise<void> {
   try {
     switch (event) {
       case 'SessionStart': {
-        // Put `knock` on this session's PATH so the agent (and /knock-knock:knock) can run it.
+        // Put `knock` on this session's PATH so the agent (and the /knock: commands) can run it.
         const envFile = process.env.CLAUDE_ENV_FILE
         if (envFile) appendFileSync(envFile, `export PATH=${shellQuote(join(dirname(process.argv[1]), '..', 'bin'))}:"$PATH"\n`)
         if ((await ensureDaemon(4000)) !== 'running') return

@@ -36,9 +36,9 @@ export const GATES: Gate[] = [
 // `knock` (or `knock.mjs`, possibly via `node`, possibly with a quoted path) at command position:
 // the start of the line or after a shell separator, never inside an argument like `echo knock …`.
 const BIN = String.raw`(?:"[^"\n]*\/knock(?:\.mjs)?"|'[^'\n]*\/knock(?:\.mjs)?'|(?:[^\s"';&|]*\/)?knock(?:\.mjs)?)`
-const AT_COMMAND = String.raw`(?:^|[;&|(\x60\n]|\$\()\s*(?:node\s+)?${BIN}\s+`
+const AT_COMMAND = String.raw`(?:^|[;&|(\n]|\$\()\s*(?:node\s+)?${BIN}\s+`
 
-const patterns = GATES.map((g) => ({ gate: g, re: new RegExp(`${AT_COMMAND}${g.command}(?=\\s|$|[;&|)\\x60])`, 'g') }))
+const patterns = GATES.map((g) => ({ gate: g, re: new RegExp(`${AT_COMMAND}${g.command}(?=\\s|$|[;&|)])`, 'g') }))
 
 /** Every approval command in a shell command line, in order. */
 export function gatedIn(command: string): Gate[] {

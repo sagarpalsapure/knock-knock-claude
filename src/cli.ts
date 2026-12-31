@@ -91,7 +91,7 @@ const HELP = `knock ${VERSION}: hand work to your colleagues' Claude agents.
 
   knock start | stop | status        run Knock Knock in the background
   knock peers                        who is nearby and who you're connected to
-  knock knock <name|ip[:port]>       ask to connect
+  knock connect <name|ip[:port]>     ask to connect (also: knock knock)
   knock accept|decline <name>        answer a knock
   knock disconnect <name>
   knock inbox                        knocks, unread chats and handoffs waiting for you
@@ -112,7 +112,7 @@ const HELP = `knock ${VERSION}: hand work to your colleagues' Claude agents.
   knock settings [<key> on|off]      autoDeliverReplies, autoDeliverFollowups, dailyDigest
   knock name <your name>             how colleagues see you
   knock invite                       a code for a colleague on another network
-  knock shortcut [remove]            add (or remove) a short /knock command for all your Claude sessions
+  knock shortcut [remove]            add (or remove) a bare /knock command (/knock inbox, /knock peers, …)
   knock logs                         the background process's log`
 
 async function main(argv: string[]) {
@@ -352,11 +352,11 @@ async function main(argv: string[]) {
       if (existsSync(file) && !ours) throw new Error(`${file} already exists and wasn't made by Knock Knock; leaving it alone.`)
       if (rest[0] === 'remove') {
         if (ours) rmSync(file)
-        return out(ours ? 'Removed /knock. /knock-knock:knock still works.' : 'There was no /knock shortcut.')
+        return out(ours ? 'Removed /knock. The /knock:inbox, /knock:peers, … commands still work.' : 'There was no /knock shortcut.')
       }
-      const source = readFileSync(join(dirname(process.argv[1]), '..', 'commands', 'knock.md'), 'utf8')
+      const source = readFileSync(join(dirname(process.argv[1]), '..', 'templates', 'knock.md'), 'utf8')
       const FALLBACK = /^- If `knock` is not on PATH.*\n/m
-      if (!FALLBACK.test(source) || !source.includes('\n---\n')) throw new Error('The plugin\'s commands/knock.md changed shape; update `knock shortcut` to match.')
+      if (!FALLBACK.test(source) || !source.includes('\n---\n')) throw new Error('The plugin\'s templates/knock.md changed shape; update `knock shortcut` to match.')
       const body = source
         .replace(FALLBACK, '- If `knock` is not found, the Knock Knock plugin is not enabled in this session; say so.\n')
         .replace(/\n---\n/, `\n---\n${MARK}\n`)
