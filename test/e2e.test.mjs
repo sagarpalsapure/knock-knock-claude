@@ -140,10 +140,37 @@ test('two Claude users connect and hand off a task end to end', async () => {
   const bare = await bob.run(['deliver', threadId], { CLAUDE_CODE_SESSION_ID: 'sess-bob' })
   assert.match(bare.out, /Say where it goes/)
 
-  // Bob approves it into his session.
-  bob.allow(true)
-  const del = await bob.run(['deliver', threadId, '--session', 'sess-bob'])
+  // Approving inside the Claude session: the PreToolUse hook makes Claude Code ask the person
+  // and adds a one-time ticket to the command. The dialog stays off (allow false) throughout.
+  const pre = async (session, command) => {
+    const r = await bob.hook('PreToolUse', { session_id: session, cwd: repo, tool_name: 'Bash', tool_input: { command, description: 'x' } })
+    return r.out ? JSON.parse(r.out).hookSpecificOutput : null
+  }
+  assert.equal(await pre('sess-bob', 'knock inbox'), null)
+  assert.equal(await pre('sess-bob', 'echo knock deliver is a phrase'), null)
+  assert.equal((await pre('sess-bob', `cd /tmp && knock accept Alice`)).permissionDecision, 'ask')
+  assert.equal((await pre('sess-bob', `node /x/dist/knock.mjs invite`)).permissionDecision, 'ask')
+  const cmd = `knock deliver ${threadId} --session sess-bob`
+  const ask = await pre('sess-bob', cmd)
+  assert.equal(ask.permissionDecision, 'ask')
+  assert.match(ask.permissionDecisionReason, /handoff reach your agent/)
+  assert.equal(ask.updatedInput.description, 'x')
+  const ticketOf = (h) => h.updatedInput.command.match(/^export KNOCK_TICKET=([0-9a-f]{32}); (.*)$/)
+  const [, ticket, rest] = ticketOf(ask)
+  assert.equal(rest, cmd)
+  // A made-up ticket, or one minted for another session, falls back to the dialog (refused here).
+  for (const [t, s] of [['0'.repeat(32), 'sess-bob'], [ticketOf(await pre('sess-other', cmd))[1], 'sess-bob']]) {
+    const r = await bob.run(['deliver', threadId, '--session', 'sess-bob'], { KNOCK_TICKET: t, CLAUDE_CODE_SESSION_ID: s })
+    assert.match(r.err, /Not approved/)
+  }
+  // The real ticket works, with no dialog.
+  const del = await bob.run(['deliver', threadId, '--session', 'sess-bob'], { KNOCK_TICKET: ticket, CLAUDE_CODE_SESSION_ID: 'sess-bob' })
   assert.equal(del.code, 0, del.err)
+  assert.doesNotMatch(del.out, /dialog/)
+  // Tickets are single use.
+  const again = await bob.run(['invite'], { KNOCK_TICKET: ticket, CLAUDE_CODE_SESSION_ID: 'sess-bob' })
+  assert.match(again.err, /Not approved/)
+  bob.allow(true)
 
   // A Stop that is already continuing never blocks again.
   assert.equal((await bob.hook('Stop', { session_id: 'sess-bob', cwd: repo, stop_hook_active: true })).out, '')

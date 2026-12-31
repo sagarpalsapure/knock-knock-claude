@@ -16,8 +16,13 @@ type HandoffState = { threads: Thread[] }
 type Agents = { agents: { sessionId: string; title: string; state: string; workspace: string }[]; workspaces: { worktreeId: string; name: string }[] }
 type ChatMessage = { id: string; from: 'me' | 'them'; text: string; at: number; status?: string; deleted?: boolean; file?: { name: string } }
 
-// Approvals wait for the person to answer a dialog (up to two minutes).
-const req = <T>(name: string, input?: unknown) => rpc<T>('request', { name, input }, 150000)
+// Approvals are answered in the Claude session (a ticket from the PreToolUse hook), or else in a
+// dialog that waits up to two minutes.
+/** A ticket the PreToolUse hook added after the person approved this command in the session. */
+const approval = () => ({ ticket: process.env.KNOCK_TICKET || undefined, sessionId: process.env.CLAUDE_CODE_SESSION_ID || undefined })
+/** With a ticket the person already approved it in the session; otherwise a dialog asks. */
+const askHint = () => { if (!process.env.KNOCK_TICKET) out('Approve it in the Knock Knock dialog…') }
+const req = <T>(name: string, input?: unknown) => rpc<T>('request', { name, input, ...approval() }, 150000)
 const ago = (at: number) => {
   const s = Math.max(0, Math.round((Date.now() - at) / 1000))
   if (s < 60) return `${s}s ago`
@@ -92,7 +97,7 @@ const HELP = `knock ${VERSION}: hand work to your colleagues' Claude agents.
   knock show <handoff>               a handoff thread in full
   knock deliver <handoff> here | --session <id> | --new <folder>
                                      approve a handoff into one of your Claude sessions
-                                     (you confirm every approval in a dialog)
+                                     (you approve each one in the Claude session)
   knock dismiss <handoff>            decline it (or skip its new messages)
   knock apply <handoff> [folder]     apply its attached diff (git apply --3way)
   knock reply <handoff> <text>       answer in a handoff thread
@@ -156,7 +161,7 @@ async function main(argv: string[]) {
       } catch (e) {
         if (!looksLikeAddress) throw e
       }
-      out('Approve it in the Knock Knock dialog…')
+      askHint()
       const next = person ? await req<State>('peer.connect', { peerId: person.peerId }) : await req<State>('peer.connectAddress', { address: who })
       out('Knocked. They see your request and accept it on their side.')
       return printPeers(next)
@@ -166,7 +171,7 @@ async function main(argv: string[]) {
     case 'disconnect': {
       const s = await req<State>('state.get')
       const p = findPerson(s, rest.join(' '))
-      if (cmd === 'accept') out('Approve it in the Knock Knock dialog…')
+      if (cmd === 'accept') askHint()
       const next = await req<State>(`link.${cmd}`, { peerId: p.peerId })
       const l = next.links.find((x) => x.peerId === p.peerId)
       if (cmd === 'accept' && l?.code) out(`Connected to ${p.name}. Check code ${l.code}: it should match what they see.`)
@@ -205,7 +210,7 @@ async function main(argv: string[]) {
         for (const a of agents) out(`  ${a.sessionId}  ${a.title}  [${a.state}]  ${a.workspace}`)
         return
       }
-      out('Approve it in the Knock Knock dialog…')
+      askHint()
       const next = await req<HandoffState>('handoff.deliver', { threadId: t.id, target })
       const done = next.threads.find((x) => x.id === t.id)
       if (done?.status === 'failed') throw new Error(`Delivery failed${(done as { error?: string }).error ? `: ${(done as { error?: string }).error}` : ''}`)
@@ -230,7 +235,7 @@ async function main(argv: string[]) {
       const top = await new Promise<string>((resolve, reject) =>
         execFile('git', ['-C', folder, 'rev-parse', '--show-toplevel'], (err, o) => (err ? reject(new Error(`${folder} is not a git repo.`)) : resolve(String(o).trim())))
       )
-      out('Approve it in the Knock Knock dialog…')
+      askHint()
       await req('handoff.applyDiff', { threadId: t.id, messageId: m.id, path: top })
       return out(`Applied the diff from "${t.title}" to ${top} (git apply --3way). Review it with git diff.`)
     }
@@ -297,8 +302,8 @@ async function main(argv: string[]) {
         return
       }
       if (!keys.includes(key) || !['on', 'off'].includes(val ?? '')) throw new Error(`knock settings <${keys.join('|')}> on|off`)
-      if (val === 'on' && key !== 'dailyDigest') out('Approve it in the Knock Knock dialog…')
-      await rpc('settings.set', { key, value: val === 'on' }, 150000)
+      if (val === 'on' && key !== 'dailyDigest') askHint()
+      await rpc('settings.set', { key, value: val === 'on', ...approval() }, 150000)
       return out(`${key}: ${val}`)
     }
     case 'name': {

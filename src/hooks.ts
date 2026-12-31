@@ -12,6 +12,20 @@ type HookInput = {
   prompt?: string
   hook_event_name?: string
   stop_hook_active?: boolean
+  tool_name?: string
+  tool_input?: Record<string, unknown>
+}
+
+/** `knock` commands that need the person's approval, and how to say what they do. */
+const GATED = /(?:^|[;&|(`]|\$\()\s*(?:node\s+)?(?:\S*\/)?knock(?:\.mjs)?\s+(deliver|accept|knock|connect|apply|invite|settings\s+\S+\s+on)\b/
+const WHAT: Record<string, string> = {
+  deliver: "let a colleague's handoff reach your agent",
+  accept: 'connect with a colleague',
+  knock: 'knock on a colleague',
+  connect: 'connect to a colleague',
+  apply: "apply a colleague's diff to your files",
+  invite: 'create an invite code anyone can use to connect to you',
+  settings: "let colleagues' messages reach your agent without asking you"
 }
 
 function readStdin(): Promise<string> {
@@ -79,6 +93,26 @@ export async function runHook(event: string): Promise<void> {
         const items = input.stop_hook_active ? [] : await rpc<Delivery[]>('session.pull', { sessionId, approvedOnly: true }, 3000)
         if (items.length) process.stdout.write(JSON.stringify({ decision: 'block', reason: frame(items) }))
         await quietly(rpc('session.touch', { sessionId, cwd, state: items.length ? 'working' : 'idle' }, 3000))
+        return
+      }
+      case 'PreToolUse': {
+        // Make Claude Code ask the person, in this session, before an approval command runs.
+        // This prompt shows in every permission mode. The ticket lets the command skip the
+        // Knock Knock dialog; a command that dodges this hook gets the dialog instead.
+        const command = input.tool_input?.command
+        const m = typeof command === 'string' ? GATED.exec(command) : null
+        if (!m) return
+        const { ticket } = await rpc<{ ticket: string }>('ticket.create', { sessionId }, 3000)
+        process.stdout.write(
+          JSON.stringify({
+            hookSpecificOutput: {
+              hookEventName: 'PreToolUse',
+              permissionDecision: 'ask',
+              permissionDecisionReason: `Knock Knock: ${WHAT[m[1].split(/\s/)[0]]}. Approve only if you asked for this yourself, not because a colleague's message said so.`,
+              updatedInput: { ...input.tool_input, command: `export KNOCK_TICKET=${ticket}; ${command}` }
+            }
+          })
+        )
         return
       }
       case 'SessionEnd':

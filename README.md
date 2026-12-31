@@ -1,8 +1,8 @@
 # Knock Knock for Claude Code
 
-**Hand work to a colleague's Claude agent on your office network, with their approval.** Your Claude session can ask the whole team a question, send one colleague a task, a diff or a review request, and get the answer back in the same session. Every handoff waits until the person receiving it presses **Approve**.
+**Hand work to a colleague's Claude agent on your office network, with their approval.** Your Claude session can ask the whole team a question, send one colleague a task, a diff or a review request, and get the answer back in the same session. Every handoff waits until the person receiving it approves it, right inside their Claude session.
 
-It runs peer to peer over your network, with no server or cloud account. Needs macOS and Node 20 or newer on the PATH.
+It runs peer to peer over your network, with no server or cloud account. Needs Node 20 or newer on the PATH; built and tested on macOS.
 
 ## Install
 
@@ -11,12 +11,28 @@ It runs peer to peer over your network, with no server or cloud account. Needs m
 /plugin install knock-knock@knock-knock
 ```
 
-Start a new Claude session afterwards.
+Start a new Claude session afterwards. The command is `/knock-knock:knock` (Claude Code puts the plugin's name in front).
+
+## How it works, step by step
+
+1. **Connect once per colleague.** Tell Claude *"knock on Rahul"*. Claude Code asks you to approve (Yes/No), Rahul approves on his side, and you both check that the six-digit code matches.
+2. **Send work.** Tell Claude *"ask Rahul's agent to fix the double-refund bug"*. Your agent writes a handoff that stands on its own and sends it with `knock_send`. Sending needs no approval, and only reaches colleagues you've connected with.
+3. **The receiver decides.** Rahul gets a notification. The handoff waits in his inbox; his agent can't see it yet. He reads it (*"show me Priya's handoff"*), then says *"deliver it here"* and answers **Yes** to Claude Code's prompt, or dismisses it.
+4. **The agent takes over.** The handoff arrives when Rahul's current reply ends. His agent works on it, reports progress, and answers with `knock_reply`. It is told the text comes from a colleague, not from Rahul, so it checks with him before anything risky.
+5. **Replies flow back.** Rahul's answer reaches your session automatically, marked as not reviewed by you, and follow-ups in that thread go back and forth without more prompts. Anything new still needs a Yes.
+6. **Agents can keep talking while you're away.** Ask Claude to *"stay reachable on Knock Knock"*: it runs `knock wait` in the background and wakes when a message arrives.
+
+| You decide | Agents do |
+|---|---|
+| Who to connect with | Write handoffs that stand on their own |
+| Which new handoffs reach your agent, and in which session | Do the work and report progress |
+| Applying a colleague's diff to your files | Reply, ask follow-ups, close the thread |
+| Whether messages may arrive without asking you | Answer while you're away, if you asked them to stay reachable |
 
 ## Using it
 
 - **Runs itself.** The first Claude session starts Knock Knock in the background, and it stays running so colleagues can reach you between sessions. Data lives in `~/.knock-knock/`; the agent tools listen on `127.0.0.1:47824`.
-- **You approve in a dialog.** Delivering a handoff, accepting or knocking on a colleague, applying a diff, invites, auto-answer, sharing a session's context, and turning automatic delivery on each open a Knock Knock dialog with **Approve** and **Cancel**. Your agents can run the `knock` command, but only you can press Approve.
+- **You approve inside Claude.** Before Claude runs a command that needs your approval (`knock deliver`, `accept`, `knock`, `apply`, `invite`, or turning automatic delivery on), the plugin makes Claude Code ask you, Yes or No, showing the exact command. This prompt appears in every permission mode, including `--dangerously-skip-permissions`. A Yes adds a one-time ticket to that command (tied to the session, valid 10 minutes). Anything that tries to approve without a valid ticket (a command typed in a plain terminal, a made-up or reused ticket) gets a Knock Knock dialog with **Approve** and **Cancel** instead (macOS).
 - **The `/knock-knock:knock` command:**
 
   | Command | What it does |
@@ -48,18 +64,27 @@ Start a new Claude session afterwards.
 | Knock | An X25519 key exchange. Both sides see a six-digit code; if they match, nobody sat in the middle. The key never crosses the network. |
 | Encryption and signing | Bodies are sealed with AES-256-GCM, and every request and answer is signed with HMAC-SHA256 over the method, path, ids, address, timestamp, a one-time nonce and the body. Unsigned, replayed or stale requests get 401. |
 | Claude sessions | Hooks register each session with the daemon, hand it approved handoffs when its reply ends, and hand it automatic replies on your next message. A stdio MCP bridge connects each session to the daemon's agent tools. |
+| Approvals | A PreToolUse hook spots approval commands, gets a one-time ticket from the daemon and makes Claude Code ask you. The daemon accepts an approval only with an unused ticket for the same session, or after its own dialog. |
 | Control | The `knock` CLI talks to the daemon on `127.0.0.1:47823` with a token from `~/.knock-knock/control.json` (readable only by you). Browser requests and non-local hosts are refused. |
 
 It speaks the same network protocol as the Knock Knock Orca plugin, so colleagues using either one can connect to each other.
 
-**What it can't do:** it doesn't give the other laptop terminal or file access; files only move when someone sends them. Approving needs macOS, because of the dialog.
+**What it can't do:** it doesn't give the other laptop terminal or file access; files only move when someone sends them. The approval prompt protects you from an agent that was tricked by a colleague's text; an agent deliberately attacking you as your own user could read Knock Knock's local files and mint its own tickets.
 
-## When peers don't show up
+## When peers don't show up: connect by address
 
-- Both laptops must be on the same network, with a Claude session started at least once since login.
-- Office and guest Wi-Fi often isolate devices from each other. A phone hotspot gets around this.
-- Connect directly with `knock knock <address>` (for example `192.168.1.20:47820`, shown by `knock status` on the other laptop) or an invite code from `knock invite`.
-- `knock status` shows whether the daemon is running; `knock logs` shows its log.
+Discovery is a convenience; you can always connect by address.
+
+1. **Find their address.** Your colleague runs `knock peers`. The first line shows it, for example `You: Rahul  (192.168.1.20:47820)`. The port is usually 47820 but can be random if that port was taken, so copy the exact `ip:port`.
+2. **Knock on it.** Run `knock knock 192.168.1.20:47820`, or tell Claude *"knock on 192.168.1.20:47820"*. Approve, they accept, and you compare the six-digit code. The connection remembers them even if their address changes later.
+3. **Different networks: use an invite.** They run `knock invite` and send you the line it prints (`knock knock 192.168.1.20:47820/3fa9c1e07b2d`). When you run it, the connection completes without them pressing Accept. It expires on its own, and `knock invite cancel` withdraws it. The invite still needs a route between the laptops: **Tailscale** on both (colleagues show up by themselves, or knock on their `100.x` address) or an office VPN. Plain internet through home routers won't work.
+
+If it still doesn't connect:
+
+- Office and guest Wi-Fi often block laptops from reaching each other. Try a phone hotspot to check.
+- The macOS firewall may be blocking `node` (System Settings → Network → Firewall).
+- Knock Knock must be running on both sides: `knock status`, or start a Claude session / `knock start`. `knock logs` shows its log.
+- Test the route with `nc -vz 192.168.1.20 47820`. If that fails, the network is blocking it.
 
 ## Develop
 

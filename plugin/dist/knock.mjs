@@ -4489,15 +4489,25 @@ Check code ${p.code}: it must match what they see.` : ""}`;
         return null;
     }
   };
-  const approve = async (question) => {
-    if (question && !await confirmWithPerson(question)) throw new Error("Not approved: the person did not press Approve in the Knock Knock dialog.");
+  const TICKET_MS = 10 * 6e4;
+  const tickets = /* @__PURE__ */ new Map();
+  const useTicket = (p) => {
+    const id = typeof p.ticket === "string" ? p.ticket : "";
+    const t = id ? tickets.get(id) : void 0;
+    if (!t) return false;
+    tickets.delete(id);
+    return Date.now() - t.at < TICKET_MS && t.sessionId === String(p.sessionId ?? "");
+  };
+  const approve = async (question, p) => {
+    if (!question || useTicket(p)) return;
+    if (!await confirmWithPerson(question)) throw new Error("Not approved: the person did not approve it.");
   };
   const AUTO_SETTINGS = /* @__PURE__ */ new Set(["autoDeliverReplies", "autoDeliverFollowups"]);
   const methods = {
     request: async (p) => {
       const name = String(p.name);
       const input = p.input ?? {};
-      await approve(await approvalQuestion(name, input));
+      await approve(await approvalQuestion(name, input), p);
       return name === "handoff.deliver" ? approvedDelivery.run(true, () => host.request(name, input)) : host.request(name, input);
     },
     command: (p) => host.command(String(p.id)),
@@ -4505,11 +4515,18 @@ Check code ${p.code}: it must match what they see.` : ""}`;
     "settings.set": async (p) => {
       const key = String(p.key);
       if (AUTO_SETTINGS.has(key) && p.value === true)
-        await approve(`Turn on "${key === "autoDeliverReplies" ? "deliver replies to my handoffs straight to the session that sent them" : "deliver follow-ups in approved threads to the same session"}"? Those messages then reach your agent without asking you.`);
+        await approve(`Turn on "${key === "autoDeliverReplies" ? "deliver replies to my handoffs straight to the session that sent them" : "deliver follow-ups in approved threads to the same session"}"? Those messages then reach your agent without asking you.`, p);
       await host.setSetting(key, p.value);
       return host.getSettings();
     },
     events: (p) => host.events(Number(p.since ?? 0)),
+    "ticket.create": (p) => {
+      const now = Date.now();
+      for (const [id2, t] of tickets) if (now - t.at >= TICKET_MS) tickets.delete(id2);
+      const id = randomBytes5(16).toString("hex");
+      tickets.set(id, { sessionId: String(p.sessionId ?? ""), at: now });
+      return { ticket: id };
+    },
     "session.register": (p) => sessions.register(String(p.sessionId), String(p.cwd ?? "")),
     "session.touch": (p) => sessions.touch(String(p.sessionId), String(p.cwd ?? ""), p.state === "working" ? "working" : "idle", typeof p.prompt === "string" ? p.prompt : void 0),
     "session.end": (p) => sessions.end(String(p.sessionId)),
@@ -4707,6 +4724,23 @@ async function runHook(event) {
         await quietly(rpc("session.touch", { sessionId, cwd, state: items.length ? "working" : "idle" }, 3e3));
         return;
       }
+      case "PreToolUse": {
+        const command = input.tool_input?.command;
+        const m = typeof command === "string" ? GATED.exec(command) : null;
+        if (!m) return;
+        const { ticket } = await rpc("ticket.create", { sessionId }, 3e3);
+        process.stdout.write(
+          JSON.stringify({
+            hookSpecificOutput: {
+              hookEventName: "PreToolUse",
+              permissionDecision: "ask",
+              permissionDecisionReason: `Knock Knock: ${WHAT[m[1].split(/\s/)[0]]}. Approve only if you asked for this yourself, not because a colleague's message said so.`,
+              updatedInput: { ...input.tool_input, command: `export KNOCK_TICKET=${ticket}; ${command}` }
+            }
+          })
+        );
+        return;
+      }
       case "SessionEnd":
         await rpc("session.end", { sessionId }, 3e3);
         return;
@@ -4714,11 +4748,21 @@ async function runHook(event) {
   } catch {
   }
 }
-var shellQuote2, frame, quietly;
+var GATED, WHAT, shellQuote2, frame, quietly;
 var init_hooks = __esm({
   "src/hooks.ts"() {
     "use strict";
     init_client();
+    GATED = /(?:^|[;&|(`]|\$\()\s*(?:node\s+)?(?:\S*\/)?knock(?:\.mjs)?\s+(deliver|accept|knock|connect|apply|invite|settings\s+\S+\s+on)\b/;
+    WHAT = {
+      deliver: "let a colleague's handoff reach your agent",
+      accept: "connect with a colleague",
+      knock: "knock on a colleague",
+      connect: "connect to a colleague",
+      apply: "apply a colleague's diff to your files",
+      invite: "create an invite code anyone can use to connect to you",
+      settings: "let colleagues' messages reach your agent without asking you"
+    };
     shellQuote2 = (s) => `'${s.replace(/'/g, `'\\''`)}'`;
     frame = (items) => {
       const approved = items.filter((d) => d.approved).length;
@@ -4745,7 +4789,11 @@ init_host();
 import { execFile as execFile6 } from "node:child_process";
 import { readFileSync as readFileSync4 } from "node:fs";
 import { join as join9, resolve as resolve3 } from "node:path";
-var req = (name, input) => rpc("request", { name, input }, 15e4);
+var approval = () => ({ ticket: process.env.KNOCK_TICKET || void 0, sessionId: process.env.CLAUDE_CODE_SESSION_ID || void 0 });
+var askHint = () => {
+  if (!process.env.KNOCK_TICKET) out("Approve it in the Knock Knock dialog\u2026");
+};
+var req = (name, input) => rpc("request", { name, input, ...approval() }, 15e4);
 var ago = (at) => {
   const s = Math.max(0, Math.round((Date.now() - at) / 1e3));
   if (s < 60) return `${s}s ago`;
@@ -4816,7 +4864,7 @@ var HELP = `knock ${VERSION}: hand work to your colleagues' Claude agents.
   knock show <handoff>               a handoff thread in full
   knock deliver <handoff> here | --session <id> | --new <folder>
                                      approve a handoff into one of your Claude sessions
-                                     (you confirm every approval in a dialog)
+                                     (you approve each one in the Claude session)
   knock dismiss <handoff>            decline it (or skip its new messages)
   knock apply <handoff> [folder]     apply its attached diff (git apply --3way)
   knock reply <handoff> <text>       answer in a handoff thread
@@ -4879,7 +4927,7 @@ async function main(argv) {
       } catch (e) {
         if (!looksLikeAddress) throw e;
       }
-      out("Approve it in the Knock Knock dialog\u2026");
+      askHint();
       const next = person ? await req("peer.connect", { peerId: person.peerId }) : await req("peer.connectAddress", { address: who });
       out("Knocked. They see your request and accept it on their side.");
       return printPeers(next);
@@ -4889,7 +4937,7 @@ async function main(argv) {
     case "disconnect": {
       const s = await req("state.get");
       const p = findPerson(s, rest.join(" "));
-      if (cmd === "accept") out("Approve it in the Knock Knock dialog\u2026");
+      if (cmd === "accept") askHint();
       const next = await req(`link.${cmd}`, { peerId: p.peerId });
       const l = next.links.find((x) => x.peerId === p.peerId);
       if (cmd === "accept" && l?.code) out(`Connected to ${p.name}. Check code ${l.code}: it should match what they see.`);
@@ -4928,7 +4976,7 @@ async function main(argv) {
         for (const a of agents) out(`  ${a.sessionId}  ${a.title}  [${a.state}]  ${a.workspace}`);
         return;
       }
-      out("Approve it in the Knock Knock dialog\u2026");
+      askHint();
       const next = await req("handoff.deliver", { threadId: t.id, target });
       const done = next.threads.find((x) => x.id === t.id);
       if (done?.status === "failed") throw new Error(`Delivery failed${done.error ? `: ${done.error}` : ""}`);
@@ -4951,7 +4999,7 @@ async function main(argv) {
       const top = await new Promise(
         (resolve4, reject) => execFile6("git", ["-C", folder, "rev-parse", "--show-toplevel"], (err, o) => err ? reject(new Error(`${folder} is not a git repo.`)) : resolve4(String(o).trim()))
       );
-      out("Approve it in the Knock Knock dialog\u2026");
+      askHint();
       await req("handoff.applyDiff", { threadId: t.id, messageId: m.id, path: top });
       return out(`Applied the diff from "${t.title}" to ${top} (git apply --3way). Review it with git diff.`);
     }
@@ -5020,8 +5068,8 @@ When you have dealt with this, run \`knock wait\` in the background again to sta
         return;
       }
       if (!keys.includes(key) || !["on", "off"].includes(val ?? "")) throw new Error(`knock settings <${keys.join("|")}> on|off`);
-      if (val === "on" && key !== "dailyDigest") out("Approve it in the Knock Knock dialog\u2026");
-      await rpc("settings.set", { key, value: val === "on" }, 15e4);
+      if (val === "on" && key !== "dailyDigest") askHint();
+      await rpc("settings.set", { key, value: val === "on", ...approval() }, 15e4);
       return out(`${key}: ${val}`);
     }
     case "name": {

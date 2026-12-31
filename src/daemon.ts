@@ -105,8 +105,21 @@ export async function runDaemon(): Promise<void> {
         return null
     }
   }
-  const approve = async (question: string | null) => {
-    if (question && !(await confirmWithPerson(question))) throw new Error('Not approved: the person did not press Approve in the Knock Knock dialog.')
+  // Approval tickets: the PreToolUse hook mints one for a `knock` command that needs approval
+  // and makes Claude Code ask the person, in the session, before the command runs. A command
+  // that carries a valid ticket skips the dialog; anything else still gets the dialog.
+  const TICKET_MS = 10 * 60_000
+  const tickets = new Map<string, { sessionId: string; at: number }>()
+  const useTicket = (p: Record<string, unknown>): boolean => {
+    const id = typeof p.ticket === 'string' ? p.ticket : ''
+    const t = id ? tickets.get(id) : undefined
+    if (!t) return false
+    tickets.delete(id)
+    return Date.now() - t.at < TICKET_MS && t.sessionId === String(p.sessionId ?? '')
+  }
+  const approve = async (question: string | null, p: Record<string, unknown>) => {
+    if (!question || useTicket(p)) return
+    if (!(await confirmWithPerson(question))) throw new Error('Not approved: the person did not approve it.')
   }
   const AUTO_SETTINGS = new Set(['autoDeliverReplies', 'autoDeliverFollowups'])
 
@@ -114,7 +127,7 @@ export async function runDaemon(): Promise<void> {
     request: async (p) => {
       const name = String(p.name)
       const input = (p.input ?? {}) as Record<string, unknown>
-      await approve(await approvalQuestion(name, input))
+      await approve(await approvalQuestion(name, input), p)
       return name === 'handoff.deliver' ? approvedDelivery.run(true, () => host.request(name, input)) : host.request(name, input)
     },
     command: (p) => host.command(String(p.id)),
@@ -122,11 +135,18 @@ export async function runDaemon(): Promise<void> {
     'settings.set': async (p) => {
       const key = String(p.key)
       if (AUTO_SETTINGS.has(key) && p.value === true)
-        await approve(`Turn on "${key === 'autoDeliverReplies' ? 'deliver replies to my handoffs straight to the session that sent them' : 'deliver follow-ups in approved threads to the same session'}"? Those messages then reach your agent without asking you.`)
+        await approve(`Turn on "${key === 'autoDeliverReplies' ? 'deliver replies to my handoffs straight to the session that sent them' : 'deliver follow-ups in approved threads to the same session'}"? Those messages then reach your agent without asking you.`, p)
       await host.setSetting(key, p.value as never)
       return host.getSettings()
     },
     events: (p) => host.events(Number(p.since ?? 0)),
+    'ticket.create': (p) => {
+      const now = Date.now()
+      for (const [id, t] of tickets) if (now - t.at >= TICKET_MS) tickets.delete(id)
+      const id = randomBytes(16).toString('hex')
+      tickets.set(id, { sessionId: String(p.sessionId ?? ''), at: now })
+      return { ticket: id }
+    },
     'session.register': (p) => sessions.register(String(p.sessionId), String(p.cwd ?? '')),
     'session.touch': (p) => sessions.touch(String(p.sessionId), String(p.cwd ?? ''), p.state === 'working' ? 'working' : 'idle', typeof p.prompt === 'string' ? p.prompt : undefined),
     'session.end': (p) => sessions.end(String(p.sessionId)),
