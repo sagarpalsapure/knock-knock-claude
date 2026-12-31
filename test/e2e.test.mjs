@@ -4,7 +4,7 @@
 // The approval dialog is replaced by KNOCK_CONFIRM_CMD: an "approve" file in KNOCK_HOME means
 // the person pressed Approve.
 import { spawn, execFile } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
@@ -239,4 +239,25 @@ test('the control endpoint only answers token holders on loopback', async () => 
   assert.equal(await rawPost(port, { 'x-knock-token': token, origin: 'http://evil.example' }), 403)
   assert.equal(await rawPost(port, { 'x-knock-token': token, host: 'evil.example' }), 403)
   assert.equal(await rawPost(port, { 'x-knock-token': token }), 200)
+})
+
+test('knock shortcut adds a short /knock and never touches a file it did not write', async () => {
+  const p = people[0]
+  const cfg = mkdtempSync(join(tmpdir(), 'kk-cfg-'))
+  const file = join(cfg, 'commands', 'knock.md')
+  try {
+    assert.equal((await p.run(['shortcut'], { CLAUDE_CONFIG_DIR: cfg })).code, 0)
+    const body = readFileSync(file, 'utf8')
+    assert.match(body, /knock-knock shortcut/)
+    assert.match(body, /allowed-tools: Bash\(knock inbox\)/)
+    assert.doesNotMatch(body, /CLAUDE_PLUGIN_ROOT/)
+    assert.equal((await p.run(['shortcut', 'remove'], { CLAUDE_CONFIG_DIR: cfg })).code, 0)
+    assert.ok(!existsSync(file))
+    writeFileSync(file, 'my own command')
+    const r = await p.run(['shortcut'], { CLAUDE_CONFIG_DIR: cfg })
+    assert.notEqual(r.code, 0)
+    assert.equal(readFileSync(file, 'utf8'), 'my own command')
+  } finally {
+    rmSync(cfg, { recursive: true, force: true })
+  }
 })

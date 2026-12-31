@@ -11,7 +11,7 @@ It runs peer to peer over your network, with no server or cloud account. Needs N
 /plugin install knock-knock@knock-knock
 ```
 
-Start a new Claude session afterwards. The command is `/knock-knock:knock` (Claude Code puts the plugin's name in front).
+Start a new Claude session afterwards. The plugin's command is `/knock-knock:knock`, because Claude Code puts the plugin's name in front. For a short **`/knock`**, ask Claude to run `knock shortcut` once (or run it yourself in a session's terminal). It adds `~/.claude/commands/knock.md` for all your sessions; `knock shortcut remove` takes it away. You can also just ask Claude in plain words, like *"show my Knock Knock inbox"*.
 
 ## How it works, step by step
 
@@ -48,6 +48,7 @@ Start a new Claude session afterwards. The command is `/knock-knock:knock` (Clau
   | `/knock-knock:knock tasks`, `/knock-knock:knock sessions` | The handoff board, and your sessions that can receive handoffs |
   | `/knock-knock:knock settings [<key> on\|off]` | `autoDeliverReplies`, `autoDeliverFollowups`, `dailyDigest` |
   | `/knock-knock:knock name <you>` | How colleagues see you |
+  | `knock shortcut [remove]` | Add (or remove) the short `/knock` command |
   | `knock wait` | Run by Claude in the background: exits when a colleague's message arrives, which wakes an idle session |
 
   The same commands work in any terminal as `knock …` once a session has started (the plugin puts it on the session's PATH; otherwise run `node <plugin>/dist/knock.mjs`).

@@ -1,8 +1,9 @@
 // `knock`: Knock Knock for Claude Code. The panel's buttons as commands, plus the entry points
 // the plugin uses (`knock mcp`, `knock hook <Event>`, `knock daemon`).
 import { execFile } from 'node:child_process'
-import { readFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
 import { ensureDaemon, NotRunning, probeMcp, readControl, rpc, VERSION } from './client'
 import type { Delivery } from './claude-agents'
 import { knockHome } from './host'
@@ -110,6 +111,7 @@ const HELP = `knock ${VERSION}: hand work to your colleagues' Claude agents.
   knock settings [<key> on|off]      autoDeliverReplies, autoDeliverFollowups, dailyDigest
   knock name <your name>             how colleagues see you
   knock invite                       a code for a colleague on another network
+  knock shortcut [remove]            add (or remove) a short /knock command for all your Claude sessions
   knock logs                         the background process's log`
 
 async function main(argv: string[]) {
@@ -311,6 +313,26 @@ async function main(argv: string[]) {
       if (!name) throw new Error('knock name <your name>')
       await rpc('settings.set', { key: 'displayName', value: name })
       return out(`Colleagues now see you as "${name}".`)
+    }
+    case 'shortcut': {
+      // Claude Code names plugin commands /<plugin>:<command>. A personal command in
+      // ~/.claude/commands gives the short /knock; it only touches a file it wrote itself.
+      const dir = join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'commands')
+      const file = join(dir, 'knock.md')
+      const MARK = '<!-- knock-knock shortcut -->'
+      const ours = existsSync(file) && readFileSync(file, 'utf8').includes(MARK)
+      if (existsSync(file) && !ours) throw new Error(`${file} already exists and wasn't made by Knock Knock; leaving it alone.`)
+      if (rest[0] === 'remove') {
+        if (ours) rmSync(file)
+        return out(ours ? 'Removed /knock. /knock-knock:knock still works.' : 'There was no /knock shortcut.')
+      }
+      const source = readFileSync(join(dirname(process.argv[1]), '..', 'commands', 'knock.md'), 'utf8')
+      const body = source
+        .replace(/^- If `knock` is not on PATH.*\n/m, '- If `knock` is not found, the Knock Knock plugin is not enabled in this session; say so.\n')
+        .replace(/\n---\n/, `\n---\n${MARK}\n`)
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(file, body)
+      return out(`Added /knock for all your Claude sessions (${file}). New sessions pick it up; \`knock shortcut remove\` takes it away.`)
     }
     case 'invite': {
       const s = await req<State>(rest[0] === 'cancel' ? 'invite.cancel' : 'invite.create')

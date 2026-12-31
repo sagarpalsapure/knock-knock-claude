@@ -4787,8 +4787,9 @@ ${d.text}`)
 init_client();
 init_host();
 import { execFile as execFile6 } from "node:child_process";
-import { readFileSync as readFileSync4 } from "node:fs";
-import { join as join9, resolve as resolve3 } from "node:path";
+import { existsSync as existsSync5, mkdirSync as mkdirSync4, readFileSync as readFileSync4, rmSync as rmSync2, writeFileSync as writeFileSync4 } from "node:fs";
+import { homedir as homedir2 } from "node:os";
+import { dirname as dirname3, join as join9, resolve as resolve3 } from "node:path";
 var approval = () => ({ ticket: process.env.KNOCK_TICKET || void 0, sessionId: process.env.CLAUDE_CODE_SESSION_ID || void 0 });
 var askHint = () => {
   if (!process.env.KNOCK_TICKET) out("Approve it in the Knock Knock dialog\u2026");
@@ -4877,6 +4878,7 @@ var HELP = `knock ${VERSION}: hand work to your colleagues' Claude agents.
   knock settings [<key> on|off]      autoDeliverReplies, autoDeliverFollowups, dailyDigest
   knock name <your name>             how colleagues see you
   knock invite                       a code for a colleague on another network
+  knock shortcut [remove]            add (or remove) a short /knock command for all your Claude sessions
   knock logs                         the background process's log`;
 async function main(argv) {
   const [cmd = "help", ...rest] = argv;
@@ -5077,6 +5079,25 @@ When you have dealt with this, run \`knock wait\` in the background again to sta
       if (!name) throw new Error("knock name <your name>");
       await rpc("settings.set", { key: "displayName", value: name });
       return out(`Colleagues now see you as "${name}".`);
+    }
+    case "shortcut": {
+      const dir = join9(process.env.CLAUDE_CONFIG_DIR || join9(homedir2(), ".claude"), "commands");
+      const file = join9(dir, "knock.md");
+      const MARK = "<!-- knock-knock shortcut -->";
+      const ours = existsSync5(file) && readFileSync4(file, "utf8").includes(MARK);
+      if (existsSync5(file) && !ours) throw new Error(`${file} already exists and wasn't made by Knock Knock; leaving it alone.`);
+      if (rest[0] === "remove") {
+        if (ours) rmSync2(file);
+        return out(ours ? "Removed /knock. /knock-knock:knock still works." : "There was no /knock shortcut.");
+      }
+      const source = readFileSync4(join9(dirname3(process.argv[1]), "..", "commands", "knock.md"), "utf8");
+      const body = source.replace(/^- If `knock` is not on PATH.*\n/m, "- If `knock` is not found, the Knock Knock plugin is not enabled in this session; say so.\n").replace(/\n---\n/, `
+---
+${MARK}
+`);
+      mkdirSync4(dir, { recursive: true });
+      writeFileSync4(file, body);
+      return out(`Added /knock for all your Claude sessions (${file}). New sessions pick it up; \`knock shortcut remove\` takes it away.`);
     }
     case "invite": {
       const s = await req(rest[0] === "cancel" ? "invite.cancel" : "invite.create");
