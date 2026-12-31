@@ -15,7 +15,7 @@ var init_plugin = __esm({
   "plugin/.claude-plugin/plugin.json"() {
     plugin_default = {
       name: "knock",
-      version: "0.10.0",
+      version: "0.10.1",
       description: "Hand tasks, context, questions and diffs from your Claude session to a colleague's Claude session on the same network. They approve every handoff; replies and progress come back to you. Peer to peer and end-to-end encrypted, no cloud.",
       author: {
         name: "Sagar Palsapure",
@@ -278,8 +278,21 @@ async function rpc(method, params = {}, timeoutMs = 15e3) {
   if (j.error) throw new Error(j.error);
   return j.result;
 }
+function olderThan(a, b) {
+  const pa = a.split(".").map((n) => parseInt(n, 10) || 0);
+  const pb = b.split(".").map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) if ((pa[i] ?? 0) !== (pb[i] ?? 0)) return (pa[i] ?? 0) < (pb[i] ?? 0);
+  return false;
+}
 async function ensureDaemon(waitMs = 1e4) {
-  if (await probeMcp()) return "running";
+  if (await probeMcp()) {
+    const running = await rpc("status", {}, 2e3).then((s) => s?.version ?? null, () => null);
+    if (!running || !olderThan(running, VERSION)) return "running";
+    await rpc("shutdown", {}, 2e3).catch(() => {
+    });
+    const gone = Date.now() + 5e3;
+    while (Date.now() < gone && await probeMcp()) await new Promise((r) => setTimeout(r, 200));
+  }
   const home = knockHome();
   mkdirSync2(home, { recursive: true, mode: 448 });
   const out2 = openSync(join2(home, "daemon.out"), "a");
@@ -300,7 +313,7 @@ var init_client = __esm({
     "use strict";
     init_plugin();
     init_host();
-    VERSION = plugin_default.version;
+    VERSION = process.env.KNOCK_TEST_VERSION || plugin_default.version;
     CONTROL_PORT = 47823;
     STANDALONE_MCP_PORT = 47824;
     mcpPort = () => Number(process.env.KNOCK_MCP_PORT || STANDALONE_MCP_PORT);
@@ -4238,12 +4251,45 @@ var init_worker = __esm({
 });
 
 // src/approvals.ts
+function quotedMask(s) {
+  const mask = new Array(s.length).fill(false);
+  const stack = [];
+  for (let i = 0; i < s.length; i++) {
+    const top = stack[stack.length - 1];
+    const c = s[i];
+    if (top === "'") {
+      mask[i] = true;
+      if (c === "'") stack.pop();
+      continue;
+    }
+    if (c === "$" && s[i + 1] === "(") {
+      stack.push("$(");
+      i++;
+      continue;
+    }
+    if (top === '"') {
+      mask[i] = true;
+      if (c === "\\") mask[++i] = true;
+      else if (c === '"') stack.pop();
+      continue;
+    }
+    if (c === "\\") i++;
+    else if (c === "'" || c === '"') {
+      mask[i] = true;
+      stack.push(c);
+    } else if (c === ")" && top === "$(") stack.pop();
+  }
+  return mask;
+}
 function gatedIn(command) {
+  const quoted = quotedMask(command);
   const hits = [];
   for (const { gate, re } of patterns)
     for (const m of command.matchAll(re)) {
+      if (quoted[m.index ?? 0]) continue;
       const end = (m.index ?? 0) + m[0].length;
-      const args = (command.slice(end).match(/^[^;&|\n)]*/)?.[0] ?? "").trim().replace(/\s+/g, " ");
+      const raw = command.slice(end).match(/^(?:[<>]&|[^;&|\n)])*/)?.[0] ?? "";
+      const args = raw.replace(REDIRECT, " ").trim().replace(/\s+/g, " ");
       hits.push({ at: m.index ?? 0, call: { gate, args } });
     }
   const seen = /* @__PURE__ */ new Set();
@@ -4260,7 +4306,7 @@ function sameQuestion(q, want) {
   const opts = Array.isArray(x.options) ? x.options : [];
   return x.question === want.question && x.header === want.header && (x.multiSelect ?? false) === want.multiSelect && opts.length === want.options.length && opts.every((o, i) => !!o && o.label === want.options[i].label && (o.description ?? "") === want.options[i].description) && Object.keys(x).every((k) => ["question", "header", "multiSelect", "options"].includes(k));
 }
-var GATES, BIN, AT_COMMAND, patterns, YES, approvalQuestion, gateFor;
+var GATES, BIN, AT_COMMAND, patterns, REDIRECT, YES, approvalQuestion, gateFor;
 var init_approvals = __esm({
   "src/approvals.ts"() {
     "use strict";
@@ -4286,6 +4332,7 @@ var init_approvals = __esm({
     BIN = String.raw`(?:"[^"\n]*\/knock(?:\.mjs)?"|'[^'\n]*\/knock(?:\.mjs)?'|(?:[^\s"';&|]*\/)?knock(?:\.mjs)?)`;
     AT_COMMAND = String.raw`(?:^|[;&|(\n]|\$\()\s*(?:node\s+)?${BIN}\s+`;
     patterns = GATES.map((g) => ({ gate: g, re: new RegExp(`${AT_COMMAND}${g.command}(?=\\s|$|[;&|)])`, "g") }));
+    REDIRECT = /(?:^|\s)\d*(?:>>?|<)(?:&\d+|&-|\s*\S+)/g;
     YES = "Yes, allow it";
     approvalQuestion = (gate, command) => ({
       question: `${gate.what[0].toUpperCase()}${gate.what.slice(1)}? Claude wants to run: ${command}`,

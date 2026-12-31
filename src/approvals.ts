@@ -45,16 +45,58 @@ const patterns = GATES.map((g) => ({ gate: g, re: new RegExp(`${AT_COMMAND}${g.c
 export type GatedCall = { gate: Gate; args: string }
 
 /**
+ * Which characters of a shell command line sit inside quotes. Text in '…' or "…" is an argument,
+ * not a command (`knock reply kk-1 'run; knock deliver kk-2'` delivers nothing), except a $( … )
+ * inside double quotes, which the shell does run.
+ */
+function quotedMask(s: string): boolean[] {
+  const mask = new Array<boolean>(s.length).fill(false)
+  const stack: string[] = []
+  for (let i = 0; i < s.length; i++) {
+    const top = stack[stack.length - 1]
+    const c = s[i]
+    if (top === "'") {
+      mask[i] = true
+      if (c === "'") stack.pop()
+      continue
+    }
+    if (c === '$' && s[i + 1] === '(') {
+      stack.push('$(')
+      i++
+      continue
+    }
+    if (top === '"') {
+      mask[i] = true
+      if (c === '\\') mask[++i] = true
+      else if (c === '"') stack.pop()
+      continue
+    }
+    if (c === '\\') i++
+    else if (c === "'" || c === '"') {
+      mask[i] = true
+      stack.push(c)
+    } else if (c === ')' && top === '$(') stack.pop()
+  }
+  return mask
+}
+
+/** Arguments as compared between a command and its fallback: redirections don't count. */
+const REDIRECT = /(?:^|\s)\d*(?:>>?|<)(?:&\d+|&-|\s*\S+)/g
+
+/**
  * Every approval command in a shell command line, in order, counting each distinct one once:
- * `knock deliver kk-1 here || node …/knock.mjs deliver kk-1 here` (a command and its fallback)
- * is one approval, `knock deliver kk-1 here; knock deliver kk-2 here` is two.
+ * `knock deliver kk-1 here || node …/knock.mjs deliver kk-1 here 2>&1` (a command and its
+ * fallback) is one approval, `knock deliver kk-1 here; knock deliver kk-2 here` is two.
  */
 export function gatedIn(command: string): GatedCall[] {
+  const quoted = quotedMask(command)
   const hits: { at: number; call: GatedCall }[] = []
   for (const { gate, re } of patterns)
     for (const m of command.matchAll(re)) {
+      if (quoted[m.index ?? 0]) continue
       const end = (m.index ?? 0) + m[0].length
-      const args = (command.slice(end).match(/^[^;&|\n)]*/)?.[0] ?? '').trim().replace(/\s+/g, ' ')
+      const raw = command.slice(end).match(/^(?:[<>]&|[^;&|\n)])*/)?.[0] ?? ''
+      const args = raw.replace(REDIRECT, ' ').trim().replace(/\s+/g, ' ')
       hits.push({ at: m.index ?? 0, call: { gate, args } })
     }
   const seen = new Set<string>()

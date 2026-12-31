@@ -166,8 +166,15 @@ test('two Claude users connect and hand off a task end to end', async () => {
     [`node '/x/dist/knock.mjs' accept Alice`]: /connect with a colleague/,
     'cd /tmp\nknock deliver kk-1 here': /handoff reach your agent/,
     'knock invite cancel && knock deliver kk-1 here': /handoff reach your agent/,
-    // A command and its fallback, as the /knock: commands suggest, is one approval.
-    [`knock deliver kk-1 here || node "/x/dist/knock.mjs" deliver kk-1 here`]: /handoff reach your agent/
+    // A command and its fallback, as the /knock: commands suggest, is one approval, whatever
+    // their output redirections.
+    [`knock deliver kk-1 here || node "/x/dist/knock.mjs" deliver kk-1 here`]: /handoff reach your agent/,
+    [`knock deliver kk-1 here 2>&1 || node "/x/dist/knock.mjs" deliver kk-1 here 2>&1`]: /handoff reach your agent/,
+    [`knock deliver kk-1 here 2>/dev/null || node "/x/dist/knock.mjs" deliver kk-1 here`]: /handoff reach your agent/,
+    [`knock deliver kk-1 here > /tmp/out.txt || node /x/knock.mjs deliver kk-1 here`]: /handoff reach your agent/,
+    // $( … ) runs, even inside double quotes; a real command after a quoted argument counts.
+    ['echo "$(knock deliver kk-1 here)"']: /handoff reach your agent/,
+    [`knock reply kk-1 "ok" && knock deliver kk-1 here`]: /handoff reach your agent/
   }
   const questionOf = (h) => JSON.parse(h.permissionDecisionReason.split('\n')[2]).questions
   for (const [c, why] of Object.entries(asks)) {
@@ -181,10 +188,14 @@ test('two Claude users connect and hand off a task end to end', async () => {
     assert.deepEqual(q.options.map((o) => o.label), ['Yes, allow it', 'No'])
   }
   // Markdown in a script or heredoc (`knock deliver` in backticks) is text, not a command.
-  for (const c of ["cat > notes.md <<'EOF'\nRun `knock deliver <id>` and `knock accept <name>`.\nEOF", 'knock invite cancel', 'knock settings dailyDigest on', 'knock settings autoDeliverReplies off', 'knock wait', 'knock wait 5', 'knock decline Asha'])
+  for (const c of ["cat > notes.md <<'EOF'\nRun `knock deliver <id>` and `knock accept <name>`.\nEOF", 'knock invite cancel', 'knock settings dailyDigest on', 'knock settings autoDeliverReplies off', 'knock wait', 'knock wait 5', 'knock decline Asha',
+    // Quoted text is an argument, not a command.
+    "knock reply kk-1 'ok; knock deliver kk-2 here'",
+    'knock reply kk-1 "see the steps; knock deliver kk-2 here, then knock accept Bob"',
+    'knock chat Bob "run this:\nknock invite"'])
     assert.equal(await pre('sess-bob', c), null, c)
   // Two approval commands in one call are refused: one Yes covers exactly one action.
-  for (const c of ['knock accept Alice && knock deliver kk-1 here', 'knock deliver kk-1 here; knock deliver kk-2 here']) {
+  for (const c of ['knock accept Alice && knock deliver kk-1 here', 'knock deliver kk-1 here; knock deliver kk-2 here', 'knock deliver kk-1 here 2>&1; knock deliver kk-2 here 2>&1']) {
     const two = await pre('sess-bob', c)
     assert.equal(two.permissionDecision, 'deny', c)
     assert.match(two.permissionDecisionReason, /one at a time/, c)
@@ -459,4 +470,37 @@ test('connected colleagues stay online when the network drops broadcasts', async
   await sleep(14000)
   assert.ok(await online(carol, 'Dave Test')(), 'carol still sees dave online')
   assert.ok(await online(dave, 'Carol Test')(), 'dave still sees carol online')
+})
+
+test('a session start replaces a background process left over from an older version', async () => {
+  // `claude plugin update` leaves the old background process running; its hooks would then ask
+  // it for things it doesn't know. KNOCK_TEST_VERSION plays the old (or a newer) version.
+  const status = async (p) => {
+    const r = await p.run(['status'], { KNOCK_TEST_VERSION: '' })
+    return r.out.match(/· v(\S+) · pid (\d+)/)?.slice(1) ?? null
+  }
+  const plugin = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../plugin/.claude-plugin/plugin.json'), 'utf8')).version
+  const sessionStart = (p) => p.run(['hook', 'SessionStart'], { KNOCK_TEST_VERSION: '' }, JSON.stringify({ session_id: 'sess-up', cwd: tmpdir() }))
+
+  const old = person('erin', 47905, 47915, { KNOCK_TEST_VERSION: '0.0.1' })
+  people.push(old)
+  old.start()
+  const [v0, pid0] = await until('old daemon up', () => status(old))
+  assert.equal(v0, '0.0.1')
+  await sessionStart(old)
+  const [v1, pid1] = await until('replaced by the current version', async () => {
+    const s = await status(old)
+    return s && s[0] === plugin ? s : null
+  })
+  assert.equal(v1, plugin)
+  assert.notEqual(pid1, pid0)
+
+  // A newer one is left alone: an old session must not downgrade it.
+  const newer = person('fay', 47906, 47916, { KNOCK_TEST_VERSION: '99.0.0' })
+  people.push(newer)
+  newer.start()
+  const [, pidN] = await until('newer daemon up', () => status(newer))
+  await sessionStart(newer)
+  await sleep(1500)
+  assert.deepEqual(await status(newer), ['99.0.0', pidN])
 })

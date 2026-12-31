@@ -7,7 +7,8 @@ import { join } from 'node:path'
 import plugin from '../plugin/.claude-plugin/plugin.json'
 import { knockHome } from './host'
 
-export const VERSION = plugin.version
+/** KNOCK_TEST_VERSION: tests only, to play a background process left over from an older version. */
+export const VERSION: string = process.env.KNOCK_TEST_VERSION || plugin.version
 export const CONTROL_PORT = 47823
 /** This plugin's agent tools: its own port, so it never collides with another app on 47822. */
 export const STANDALONE_MCP_PORT = 47824
@@ -71,9 +72,28 @@ export async function rpc<T = unknown>(method: string, params: Record<string, un
   return j.result as T
 }
 
-/** Starts the background process unless it already answers. */
+/** True if version `a` is older than `b` (plain x.y.z numbers). */
+export function olderThan(a: string, b: string): boolean {
+  const pa = a.split('.').map((n) => parseInt(n, 10) || 0)
+  const pb = b.split('.').map((n) => parseInt(n, 10) || 0)
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) if ((pa[i] ?? 0) !== (pb[i] ?? 0)) return (pa[i] ?? 0) < (pb[i] ?? 0)
+  return false
+}
+
+/**
+ * Starts the background process unless it already answers. One left over from an older version
+ * of the plugin (`claude plugin update` doesn't stop it) is replaced: the new hooks rely on
+ * requests an old one doesn't know. A newer one is left alone, so an old session can't
+ * downgrade it.
+ */
 export async function ensureDaemon(waitMs = 10000): Promise<'running' | 'starting'> {
-  if (await probeMcp()) return 'running'
+  if (await probeMcp()) {
+    const running = await rpc<{ version?: string }>('status', {}, 2000).then((s) => s?.version ?? null, () => null)
+    if (!running || !olderThan(running, VERSION)) return 'running'
+    await rpc('shutdown', {}, 2000).catch(() => {})
+    const gone = Date.now() + 5000
+    while (Date.now() < gone && (await probeMcp())) await new Promise((r) => setTimeout(r, 200))
+  }
   const home = knockHome()
   mkdirSync(home, { recursive: true, mode: 0o700 })
   const out = openSync(join(home, 'daemon.out'), 'a')

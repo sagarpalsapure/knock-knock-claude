@@ -37,7 +37,7 @@ Every command starts with `/knock:` (type `/knock` and pick one): `/knock:inbox`
 }
 ```
 
-**Update:** `claude plugin marketplace update knock-knock`, then `claude plugin update knock@knock-knock`, and start a new session.
+**Update:** `claude plugin marketplace update knock-knock`, then `claude plugin update knock@knock-knock`, and start a new session. The first new session replaces a background process left over from the older version by itself.
 
 **Remove:** in a Claude session, run `/knock:stop` (stops the background process) and `knock shortcut remove` if you added it, then `claude plugin uninstall knock@knock-knock`. Your data stays in `~/.knock-knock/`; delete that folder to remove it too.
 
